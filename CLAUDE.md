@@ -69,7 +69,7 @@ router modules from services/core/data.
 - **操作手册（技能）：`.agents/skills/trend-quant-research/SKILL.md`** —— 开工三件事、工作流七步、五个评估模块的 spec 形状与成本预算、判定口径的误读清单、三条通道（MCP/CLI/文件）、看板与 JSON 接口、健康度自查、血泪清单。**开始任何投研工作前先读它。**
 - 开工固定动作：① 读台账（`scripts/research_cli.py --db data/trend_quant.db topics` / `ledger`，或 MCP `research_search_ledger`——"先读台账再提假设"）；② 读最近已关课题的 `research/topics/<T0NN>_<标题>/TOPIC.md` + `RESEARCH_LOG.md`（结论与教训）；③ 查数据新鲜度与服务代码版本（`SKILL.md` §7）。
 - 纪律：判定只按平台建议或**降格**（不可升格）；样本外（≥2025-01-01）**必须由人发 holdout token**；台账 append-only（`UPDATE/DELETE` 被触发器 ABORT，写操作走服务面）；`research/topics/` 被 `.gitignore` 忽略 → 结论副本写进 `docs/`。
-- 历史结论在哪：台账 DB（`research_topics` / `research_experiments` / `research_verdicts`）+ `research/topics/` 文件 + `docs/26-09-26-首次投研任务-仓位管理/`；审查循环与外部复核记录在 `docs/26-09-23-投研基建开发/review/`。
+- 历史结论在哪：台账 DB（`research_topics` / `research_experiments` / `research_verdicts`）+ `research/topics/` 文件 + `docs/` 下的课题报告与审查/复核记录（权威副本都落 `docs/`）。
 - CLI 是 AI 的默认通道：加 `--new-ai-session <LABEL>` 或 `--session <id>`，**不要用缺省的 human-default**（治理动作按 human/AI 归属记账）。
 
 ## Configuration
