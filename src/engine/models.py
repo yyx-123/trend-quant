@@ -11,6 +11,10 @@ from dataclasses import dataclass, field
 from datetime import date
 
 # 未成交原因（"错过的交易"本身是研究素材）
+# 注意：本枚举、matcher 产出的 reason 字符串、db.py 的 engine_unfilled 建表
+# CHECK 三方必须同步（T001/B1：below_min_order 曾漏同步两端，触发该路径的
+# run 在 finish_run 落库时 IntegrityError、全部计算作废）。一致性由
+# tests/unit/test_engine_unfilled_reasons.py 的 schema-对齐测试钉住。
 UNFILLED_REASONS: tuple[str, ...] = (
     "limit_up",
     "limit_down",
@@ -18,6 +22,7 @@ UNFILLED_REASONS: tuple[str, ...] = (
     "t1_block",
     "insufficient_cash",
     "lot_rounding",
+    "below_min_order",  # 现金递减后可负担数量 < 最小申报单位（R16/R17 路径）
 )
 
 ORDER_SOURCES: tuple[str, ...] = ("signal", "stop", "rotation", "rebalance")

@@ -509,6 +509,15 @@ def rerun_experiment(db, *, experiment_id: str, session_id: str) -> dict:
     - attempt_index 与原实验相同（复现不是新尝试，不收紧 DSR）；
     - is_reproduction=1 标记，后续尝试计数不计入；
     - 不走 propose 的骨架校验与重复检测（spec 当年已过校验；复现是显式平台动作）。
+
+    已关闭课题可复现（2026-09-26 用户裁决，T001/N8）：原实现要求课题仍
+    open（"关题不带在途实验"），叠加 exact 重复检测对 failed 实验同样硬拒
+    ——被**工程事故**（非研究结论）污染的假设就此失去重验通道。放开后的
+    安全论证：复现 is_reproduction=1 不计尝试计数（DSR 不动）、课题结论与
+    量化摘要在 conclude 时已冻结（复现 verdict 不重算）、复现行只经
+    materialize 追加进课题实验表（审计面更新，结论面不动）、attempt 唯一
+    索引本身排除复现行（不撞号）。"关题不带在途实验"不变式仅在 conclude
+    时点校验——复现让已关闭课题短暂携带在途实验，属该不变式的已裁决例外。
     """
     from research.sessions import require_session
 
@@ -520,12 +529,14 @@ def rerun_experiment(db, *, experiment_id: str, session_id: str) -> dict:
         raise LifecycleError(
             f"only terminal experiments can be rerun (status={original['status']})"
         )
-    # 复现挂原课题——课题必须仍 open（"关题不带在途实验"不变式
-    # §6.4.1）。propose/append 都被 require_open_topic 挡住，rerun 是唯一
-    # 缺口；已关课题的复现请先新建课题（append_experiment_to_topic 迁移）。
-    from research.topics import require_open_topic
+    # 课题必须存在且可追溯（append-only 下 topic_id 恒有效，此处仅取行——
+    # concluded 不再阻断，见 docstring 的 N8 裁决）。
+    from research import topics as topics_mod
 
-    require_open_topic(db, original["topic_id"])
+    if topics_mod.get_topic(db, original["topic_id"]) is None:
+        raise LifecycleError(
+            f"original experiment topic not found: {original['topic_id']}"
+        )
 
     from research.ledger import alloc_id
 

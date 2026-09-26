@@ -10,10 +10,21 @@ Provides:
 from __future__ import annotations
 
 import os
+import tempfile
 
 # 测试环境调低 pbkdf2 迭代数（附录 B N4）：API 测试每用例建用户 + 登录，
 # 默认 20 万次迭代约 +0.2s/用例；哈希串内自带迭代数，校验不受影响。
 os.environ.setdefault("TREND_QUANT_PASSWORD_ITERATIONS", "1000")
+
+# 课题文件夹根目录指到会话级临时目录（T001/N1）：课题 id（T001…）按 DB
+# 自增而 research/topics/ 命名空间全局——任何用临时 DB 又忘传 topics_dir
+# 的调用（服务面直连 / recompute_campaign / MCP 探测）都会向真实目录泄漏
+# T001_* 文件夹并撞真实课题前缀（materialize 幂等覆盖写）。必须在任何
+# research.api 导入**之前**设置（DEFAULT_TOPICS_DIR 是导入期常量）。
+os.environ.setdefault(
+    "TREND_QUANT_RESEARCH_TOPICS_DIR",
+    tempfile.mkdtemp(prefix="rq-test-topics-"),
+)
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta

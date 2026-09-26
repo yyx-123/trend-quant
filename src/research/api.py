@@ -21,8 +21,19 @@ from research import (
 from research.errors import ResearchError
 from research.ledger import loads
 
-# 课题文件夹默认锚定项目根（评审 DS-P3-11：CWD 相对会把产物写错位置）
-DEFAULT_TOPICS_DIR = Path(__file__).resolve().parents[2] / "research" / "topics"
+# 课题文件夹默认锚定项目根（评审 DS-P3-11：CWD 相对会把产物写错位置）。
+# T001/N1：可用 TREND_QUANT_RESEARCH_TOPICS_DIR 覆盖（core/env 收口）——
+# 课题 id 按 DB 自增而文件夹命名空间全局，测试/探测库忘传 topics_dir 时
+# 会向真实目录泄漏 T001_* 文件夹并撞真实课题前缀；测试 conftest 统一设
+# 覆盖，生产不设、行为不变。
+from core.env import research_topics_dir_override
+
+_TOPICS_OVERRIDE = research_topics_dir_override()
+DEFAULT_TOPICS_DIR = (
+    Path(_TOPICS_OVERRIDE)
+    if _TOPICS_OVERRIDE
+    else Path(__file__).resolve().parents[2] / "research" / "topics"
+)
 
 
 class ResearchService:

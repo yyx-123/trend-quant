@@ -99,6 +99,40 @@ _LIVE_LISTS_DDL = """CREATE TABLE IF NOT EXISTS portfolio_live_lists (
 );"""
 
 
+# engine_unfilled 的完整 DDL（表 + 索引 + append-only 触发器），单一来源。
+# T001/B1：matcher 自 R16/R17 起会产出第 7 种未成交原因 below_min_order
+# （现金递减后可负担数量 < 最小申报单位），但建表 CHECK 未同步——触发该
+# 路径的 run 在 finish_run 批量落库时 IntegrityError、全部计算作废（实测：
+# 吊灯止损宽距离 × 等风险定量的股数大量落在 (0, 100) 区间，E0004/E0006
+# 两个实验因此 failed）。主 DDL 与存量库迁移（改名→重建→搬运→删旧，
+# 见 _migrate_schema）共用本常量，防表定义与迁移两端漂移。
+_ENGINE_UNFILLED_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS engine_unfilled (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES engine_runs(run_id),
+    order_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    decision_date TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK(reason IN
+        ('limit_up','limit_down','suspended','t1_block','insufficient_cash',
+         'lot_rounding','below_min_order')),
+    intent_snapshot_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_engine_unfilled_run"
+    " ON engine_unfilled(run_id, id)",
+    "DROP TRIGGER IF EXISTS trg_engine_unfilled_no_delete",
+    """CREATE TRIGGER trg_engine_unfilled_no_delete
+BEFORE DELETE ON engine_unfilled
+BEGIN SELECT RAISE(ABORT, 'engine_unfilled is append-only'); END""",
+    "DROP TRIGGER IF EXISTS trg_engine_unfilled_no_update",
+    """CREATE TRIGGER trg_engine_unfilled_no_update
+BEFORE UPDATE ON engine_unfilled
+BEGIN SELECT RAISE(ABORT, 'engine_unfilled is append-only'); END""",
+)
+_ENGINE_UNFILLED_DDL = ";\n".join(_ENGINE_UNFILLED_STATEMENTS) + ";\n"
+
+
 _RESEARCH_STACK_DDL = """
 -- ===== L1.5 数据门面层 =====
 CREATE TABLE IF NOT EXISTS gateway_audit (
@@ -205,18 +239,9 @@ CREATE TABLE IF NOT EXISTS engine_fills (
 );
 CREATE INDEX IF NOT EXISTS idx_engine_fills_run ON engine_fills(run_id, id);
 
-CREATE TABLE IF NOT EXISTS engine_unfilled (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id TEXT NOT NULL REFERENCES engine_runs(run_id),
-    order_id TEXT NOT NULL,
-    symbol TEXT NOT NULL,
-    decision_date TEXT NOT NULL,
-    reason TEXT NOT NULL CHECK(reason IN
-        ('limit_up','limit_down','suspended','t1_block','insufficient_cash','lot_rounding')),
-    intent_snapshot_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT DEFAULT (datetime('now','localtime'))
-);
-CREATE INDEX IF NOT EXISTS idx_engine_unfilled_run ON engine_unfilled(run_id, id);
+-- engine_unfilled（含 below_min_order 的完整 reason 白名单 + append-only
+-- 触发器）单独成常量，与存量库迁移共用——见 _ENGINE_UNFILLED_STATEMENTS。
+__ENGINE_UNFILLED_DDL__
 
 CREATE TABLE IF NOT EXISTS engine_positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -274,14 +299,8 @@ DROP TRIGGER IF EXISTS trg_engine_fills_no_update;
 CREATE TRIGGER trg_engine_fills_no_update
 BEFORE UPDATE ON engine_fills
 BEGIN SELECT RAISE(ABORT, 'engine_fills is append-only'); END;
-DROP TRIGGER IF EXISTS trg_engine_unfilled_no_delete;
-CREATE TRIGGER trg_engine_unfilled_no_delete
-BEFORE DELETE ON engine_unfilled
-BEGIN SELECT RAISE(ABORT, 'engine_unfilled is append-only'); END;
-DROP TRIGGER IF EXISTS trg_engine_unfilled_no_update;
-CREATE TRIGGER trg_engine_unfilled_no_update
-BEFORE UPDATE ON engine_unfilled
-BEGIN SELECT RAISE(ABORT, 'engine_unfilled is append-only'); END;
+-- engine_unfilled 的两个触发器随上面的 unfilled DDL 常量一起创建（见
+-- _ENGINE_UNFILLED_STATEMENTS，表/索引/触发器单一来源）。
 DROP TRIGGER IF EXISTS trg_engine_positions_no_delete;
 CREATE TRIGGER trg_engine_positions_no_delete
 BEFORE DELETE ON engine_positions
@@ -584,6 +603,7 @@ WHEN OLD.id <> NEW.id
 BEGIN SELECT RAISE(ABORT, 'module_drafts content is append-only'); END;
 """
 _RESEARCH_STACK_DDL = _RESEARCH_STACK_DDL.replace("__LIVE_LISTS_DDL__", _LIVE_LISTS_DDL)
+_RESEARCH_STACK_DDL = _RESEARCH_STACK_DDL.replace("__ENGINE_UNFILLED_DDL__", _ENGINE_UNFILLED_DDL)
 
 
 class Database:
@@ -1232,6 +1252,40 @@ class Database:
                     " FROM portfolio_live_lists_old"
                 )
                 conn.execute("DROP TABLE portfolio_live_lists_old")
+
+            # engine_unfilled 的 CHECK 白名单补 below_min_order（T001/B1）：
+            # SQLite 不能原地改 CHECK，与上款同套路"改名→重建→搬运→删旧"。
+            # 搬运显式带 id（保持既有行号，报告/索引口径不变）；append-only
+            # 触发器与索引由 _ENGINE_UNFILLED_STATEMENTS 重建（单语句
+            # conn.execute，不走 executescript——它在显式事务上有隐式提交
+            # 语义，会破坏本段迁移的原子性）。表为 0 行时同样是空操作。
+            unfilled_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table'"
+                " AND name='engine_unfilled'"
+            ).fetchone()
+            if unfilled_row is not None and "below_min_order" not in (
+                unfilled_row["sql"] or ""
+            ):
+                _logger.warning(
+                    "migrating engine_unfilled CHECK to include below_min_order"
+                    " (rebuild, %d rows)",
+                    conn.execute("SELECT COUNT(*) FROM engine_unfilled").fetchone()[0],
+                )
+                conn.execute(
+                    "ALTER TABLE engine_unfilled RENAME TO engine_unfilled_old"
+                )
+                # 索引随旧表改名而"同名存在"，IF NOT EXISTS 会静默跳过、
+                # 随旧表一起被删（生产库实测索引丢失）——先显式摘掉。
+                conn.execute("DROP INDEX IF EXISTS idx_engine_unfilled_run")
+                for stmt in _ENGINE_UNFILLED_STATEMENTS:
+                    conn.execute(stmt)
+                conn.execute(
+                    "INSERT INTO engine_unfilled (id, run_id, order_id, symbol,"
+                    " decision_date, reason, intent_snapshot_json, created_at)"
+                    " SELECT id, run_id, order_id, symbol, decision_date, reason,"
+                    " intent_snapshot_json, created_at FROM engine_unfilled_old"
+                )
+                conn.execute("DROP TABLE engine_unfilled_old")
 
             for table, new_columns in targets.items():
                 existing = {

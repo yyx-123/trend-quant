@@ -36,6 +36,13 @@ def main() -> int:
     # DS-复审-R2 §4-8：--db 指定库（默认直连生产库——低频运维需要能指向
     # 测试库/备份库，防误操作默认库）
     parser.add_argument("--db", default=None, help="数据库路径（缺省 = 默认库）")
+    # T001/N2：会话归属参数——此前 CLI 通道固定 default human 会话，AI 会话
+    # 只能绕道 Python 服务面注册（台账 created_by 清一色 human-default，
+    # 与 MCP/Web 通道的 ai 会话归属不一致）。
+    parser.add_argument("--session", default=None,
+                        help="使用指定会话 id（缺省 = default human 会话）")
+    parser.add_argument("--new-ai-session", default=None, metavar="LABEL",
+                        help="注册新的 ai 会话（channel=cli）并使用")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("topics")
@@ -91,7 +98,20 @@ def main() -> int:
 
     args = parser.parse_args()
     service = _service(args.db)
-    session = service.default_human_session()
+    # 会话解析（T001/N2）：--new-ai-session 注册新 ai 会话 > --session 指定
+    # 已有会话（不存在即拒）> 缺省 default human。
+    if getattr(args, "new_ai_session", None):
+        session = service.register_session("ai", label=args.new_ai_session, channel="cli")
+    elif getattr(args, "session", None):
+        from research import sessions as research_sessions
+
+        try:
+            session = research_sessions.require_session(service.db, args.session)
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 1
+    else:
+        session = service.default_human_session()
 
     if args.cmd == "topics":
         for t in service.list_topics():

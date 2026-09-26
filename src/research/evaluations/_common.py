@@ -110,7 +110,17 @@ def load_eval_panel(
                 f"(pad/数据集起点限制)——低流动性标的可能未被剔除"
             )
         if pre_idx:
-            mean_amount = np.nanmean(panel.data["amount"][pre_idx, :], axis=0)
+            # 手写 nanmean（T001/N5）：`np.nanmean` 对整列 NaN（该标的在垫片期
+            # 完全无数据——次新/停牌标的）会打 "Mean of empty slice"
+            # RuntimeWarning，淹没真实告警。语义与 nanmean 一致：无有效值 → NaN
+            # （下游 np.isfinite 判定不变）。
+            _amt = np.asarray(panel.data["amount"][pre_idx, :], dtype=float)
+            _valid = ~np.isnan(_amt)
+            _cnt = _valid.sum(axis=0)
+            _sum = np.where(_valid, _amt, 0.0).sum(axis=0)
+            mean_amount = np.divide(
+                _sum, _cnt, out=np.full(_cnt.shape, np.nan), where=_cnt > 0
+            )
             # R24A-F4：基准必须**豁免**流动性过滤。实测基准 510500.SS 的窗口前
             # 20 日均成交额 0.93 亿 < 阈值 1 亿 → 被剔除 → `regime_labels` 全
             # `unknown` → §6.6.3 的 regime 机制（event/bucket 的 regime_split 证据、

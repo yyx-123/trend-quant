@@ -71,3 +71,15 @@ def mcp_tokens_raw() -> str:
 def mcp_allowed_hosts_raw() -> str:
     """MCP DNS rebinding 保护的 allowed_hosts 配置原文（逗号分隔）。"""
     return str(os.getenv("TREND_MCP_ALLOWED_HOSTS", "") or "")
+
+
+def research_topics_dir_override() -> str:
+    """研究课题文件夹根目录覆盖（T001/N1：测试/探测统一指到临时目录）。
+
+    背景：课题文件夹命名空间是**仓库级全局**的（research/topics/），而课题
+    id（T001…）按 DB 独立自增——任何用临时/测试 DB 又忘了传 topics_dir 的
+    调用（服务面直连、recompute_campaign、MCP 探测）都会往真实目录写
+    T001_* 文件夹，并与真实课题撞前缀（materialize 幂等覆盖写）。测试
+    conftest 统一设置本变量即可整类堵住；生产不设，行为不变。
+    """
+    return str(os.getenv("TREND_QUANT_RESEARCH_TOPICS_DIR", "") or "").strip()

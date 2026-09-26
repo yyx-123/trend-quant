@@ -325,6 +325,12 @@ def run_backtest(
             nav_rows: list[dict] = []
             trades: list[dict] = []
             unfilled_log: list[dict] = []
+            # 去重键集合（T001/N4）：_record_result 此前对 unfilled_log 线性
+            # 扫描去重，O(N²)——insufficient_cash 类 run（股票池等风险定量
+            # 大量"一手买不起"）未成交记录数以万计，累计扫描达 5 亿次生成器
+            # 调用（cProfile 实测占 86% 墙钟）。集合查重语义不变（保留首条），
+            # 输出位级一致。
+            _unfilled_keys: set = set()
             gate_log: list[dict] = []
             ffilled_close = panel.data["close"].copy()  # 前向填充供停牌标的估值
             _ffill_inplace(ffilled_close)
@@ -380,7 +386,7 @@ def run_backtest(
                         slippage_tail=fill_policy["slippage_tail"],
                         intent_snapshot={"reason": intent.reason},
                     )
-                    _record_result(result, trades, unfilled_log, day, "sell")
+                    _record_result(result, trades, unfilled_log, day, "sell", _unfilled_keys)
                     if result.status == "filled":
                         exited_today.add(symbol)
 
@@ -404,7 +410,7 @@ def run_backtest(
                         on_filled=_on_filled,
                         intent_snapshot={"source": intent.source},
                     )
-                    _record_result(result, trades, unfilled_log, day, "buy")
+                    _record_result(result, trades, unfilled_log, day, "buy", _unfilled_keys)
 
                 # 5. 日结
                 nav_rows.append(engine.settle(day=day, close_prices=close_today))
@@ -592,7 +598,7 @@ def select_entries(ctx, *, modules, events, exited_symbols):
     return ranked, admitted
 
 
-def _record_result(result, trades, unfilled_log, day, side) -> None:
+def _record_result(result, trades, unfilled_log, day, side, seen_keys: set) -> None:
     if result.status == "filled" and result.fill is not None:
         trades.append({
             "date": day, "side": side, "symbol": result.fill.symbol,
@@ -603,8 +609,9 @@ def _record_result(result, trades, unfilled_log, day, side) -> None:
         # （止损被阻塞 + 同日信号退出被阻塞），两条记录字段完全相同 →
         # unfilled_by_reason 重复计数。只保留首条。
         key = (day.isoformat(), result.unfilled.symbol, side)
-        if any(u.get("_key") == key for u in unfilled_log):
+        if key in seen_keys:
             return
+        seen_keys.add(key)
         unfilled_log.append({
             "date": key[0], "symbol": key[1],
             "reason": result.unfilled.reason, "side": side, "_key": key,

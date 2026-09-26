@@ -83,10 +83,16 @@ def test_conclude_topic_rowcount_guard(test_db, human_session):
     assert topics.get_topic(test_db, topic["id"])["conclusion"] == "第一次结论"
 
 
-def test_rerun_rejects_concluded_topic(test_db, human_session):
-    """已 conclude 课题上的实验不可 rerun（关题不带在途实验不变式）。"""
-    from research import experiments, lifecycle, sessions, topics, verdict
-    from research.errors import LifecycleError, TopicError
+def test_rerun_allows_concluded_topic(test_db, human_session):
+    """已 conclude 课题上的实验可 rerun（2026-09-26 N8 用户裁决）。
+
+    原实现（R2-P3-2）要求课题 open——叠加 exact 重复检测对 failed 实验同样
+    硬拒，被工程事故污染的假设失去重验通道。放开后须保持：复现同
+    attempt_index、is_reproduction=1、挂原课题、课题状态不被复现改动；
+    非终态原实验仍然拒绝。
+    """
+    from research import experiments, lifecycle, topics, verdict
+    from research.errors import LifecycleError
 
     topic = topics.create_topic(
         test_db, session_id=human_session["session_id"], title="关题复现", question="q?"
@@ -109,9 +115,21 @@ def test_rerun_rejects_concluded_topic(test_db, human_session):
     topics.conclude_topic(
         test_db, topic_id=topic["id"], conclusion="c",
     )
-    with pytest.raises(TopicError):
+    repro = experiments.rerun_experiment(
+        test_db, experiment_id=exp["id"], session_id=human_session["session_id"]
+    )
+    assert repro["status"] == "queued"
+    assert repro["topic_id"] == topic["id"]
+    assert repro["parent_experiment_id"] == exp["id"]
+    assert repro["attempt_index"] == exp["attempt_index"]
+    assert repro["is_reproduction"] == 1
+    # 课题状态不被复现改动；结论保持冻结
+    assert topics.get_topic(test_db, topic["id"])["status"] == "concluded"
+    # 非终态原实验仍拒绝（rerun 的既有守卫不随 N8 放开）
+    with pytest.raises(LifecycleError, match="only terminal"):
         experiments.rerun_experiment(
-            test_db, experiment_id=exp["id"], session_id=human_session["session_id"]
+            test_db, experiment_id=repro["id"],
+            session_id=human_session["session_id"],
         )
 
 
