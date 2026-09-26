@@ -40,7 +40,8 @@ def build_conclusion_summary(db, topic_id: str) -> dict:
     """平台量化摘要（concluded 前置条件）。"""
     with db.connect() as conn:
         exps = conn.execute(
-            """SELECT id, evaluation_module, status, spec_json FROM research_experiments
+            """SELECT id, evaluation_module, status, spec_json, is_reproduction
+               FROM research_experiments
                WHERE topic_id = ? ORDER BY id""",
             (topic_id,),
         ).fetchall()
@@ -75,7 +76,15 @@ def build_conclusion_summary(db, topic_id: str) -> dict:
     excluded = 0   # 未产出可比 p 的实验数（R23A-F4）
     dir_hits = 0
     dir_total = 0
-    for exp in exps:
+    # 复现（is_reproduction=1）**不进家族**（T001 核查 N8 收口）：N8 放开"已关
+    # 课题可 rerun"时的安全论证是"复现行只更新审计面、结论面不动"，但本摘要此前
+    # 没有复现过滤——T001 在今天复算会因 E0011（rejected）把建议分级从
+    # insufficient-evidence 翻成 refuted（家族 m 8→10），与冻结摘要互相矛盾。
+    # 复现与原件是**同一份 spec**，计入家族等于同一份证据被数两次（尝试计数/
+    # DSR 早已排除复现，这里与之对齐）。复现单列于 reproductions 供审计。
+    main_exps = [e for e in exps if not int(e["is_reproduction"] or 0)]
+    repro_exps = [e for e in exps if int(e["is_reproduction"] or 0)]
+    for exp in main_exps:
         v = latest.get(exp["id"])
         if v is None:
             counts["no_verdict"] += 1
@@ -142,6 +151,12 @@ def build_conclusion_summary(db, topic_id: str) -> dict:
 
     direction_consistency = (dir_hits / dir_total) if dir_total else None
 
+    # 复现的 verdict 分布（不作分级输入，仅审计可见）
+    repro_counts: Counter = Counter()
+    for exp in repro_exps:
+        v = latest.get(exp["id"])
+        repro_counts["no_verdict" if v is None else v["final_verdict"]] += 1
+
     fdr = bh_fdr(pvals, q=0.05) if pvals else []
     still_significant = sum(1 for f in fdr if f["significant"])
 
@@ -182,6 +197,13 @@ def build_conclusion_summary(db, topic_id: str) -> dict:
             # 与设计上不出 p 的模块（如 distribution）不计入 → 如实报出被排除数，
             # 避免"n_tested < 课题实验总数"被误读成校正完整。
             "n_excluded": excluded,
+        },
+        "reproductions": {
+            "n": len(repro_exps),
+            "verdict_counts": dict(repro_counts),
+            "experiments": [e["id"] for e in repro_exps],
+            "note": "复现（is_reproduction=1）与原件同一份 spec，不进家族/分级"
+                    "（尝试计数与 DSR 同口径）；单列于此供审计（N8：结论面不动）",
         },
         "warnings_aggregated": dict(warnings_counter),
         "suggested_grade": suggested,

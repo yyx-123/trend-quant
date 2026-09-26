@@ -363,7 +363,12 @@ def cluster_bootstrap_means(
     80% 前瞻窗口重叠，事件级 iid 重抽样把 7393 个事件当独立样本 →
     零效应下名义 5% 的检验实际拒绝率 **17%**（我 4000 次 MC 实测；解析设计效应
     `1+(k̄−1)ρ̄≈3.18 → SE 低估 1.78×` 与之吻合）。
-    簇口径把"同日多标的"当作一个抽样单位，恢复检验的名义水平。
+    簇口径把"同日多标的"当作一个抽样单位，**缓解**了该膨胀，但**没有恢复名义
+    水平**：R25A-F1 的证伪轮在真实结构下实测——不设块长时 H0 拒绝率 41.2%，
+    块长取主 horizon 后仍是 **17.5%**（名义 5%）。故 event.py 的判定另设"最小
+    事件日门"（<10 个事件日不出判定），剩余风险由 `evidence.clustering`
+    （n_event_days / design_effect / 实际所用 bootstrap）与 warnings 如实暴露。
+    本函数不得被读作"已校准到 5%"。
     """
     values = np.asarray(values, dtype=float)
     days = np.asarray(event_days)

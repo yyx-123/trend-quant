@@ -26,6 +26,14 @@ os.environ.setdefault(
     tempfile.mkdtemp(prefix="rq-test-topics-"),
 )
 
+# 缺省库路径沙箱（T001 核查发现，见下方 _sandbox_default_db_path 夹具）：
+# `Database(path)` 的构造函数会执行建表 DDL 与增量迁移，而 `init_db()` 的缺省
+# 路径是项目根的 data/trend_quant.db——于是任何"无参 init_db()/Database()"的
+# 用例都会**打开并改写生产库 schema**（每次构造 DROP+CREATE 约 30 个 append-only
+# 守卫触发器；实测测试运行期间生产库 WAL 被写）。沙箱只替换"缺省库路径"这一个
+# 函数，不动 TREND_QUANT_HOME——后者会连 config/（app.yaml）与 logs/ 一起搬走，
+# 让 app.main 起不来（实测 FileNotFoundError）。
+
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -34,6 +42,39 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _sandbox_default_db_path(tmp_path_factory):
+    """把"缺省库路径"指到会话级临时目录，生产库不再被测试构造/迁移。
+
+    背景（T001 核查）：`Database.__init__` 会跑 `_init_tables()`（含约 30 个
+    append-only 守卫触发器的 DROP+CREATE）与 `_migrate_schema()`；`init_db()`
+    缺省走 `core.paths.default_db_path()` = 项目根 data/trend_quant.db。因此
+    `tests/unit/test_db_path_anchoring.py::test_init_db_default_is_not_cwd_relative`
+    这类"无参 init_db()"的用例会**改写 6.5GB 生产库的 schema**（实测跑测试期间
+    生产库 WAL 被写；迁移中途失败留下的正是"表在、守卫缺"）。
+
+    只替换 `data.storage.db` 模块里那个引用（SQL 层真正消费的函数），
+    不碰 `TREND_QUANT_HOME`：后者是 project_root 的覆盖，会把 config/app.yaml
+    与 logs/ 一起搬走，app.main 直接起不来。
+    """
+    from data.storage import db as db_module
+
+    sandbox = tmp_path_factory.mktemp("db-sandbox") / "data" / "trend_quant.db"
+    original = db_module.default_db_path
+    db_module.default_db_path = lambda: sandbox
+    try:
+        yield sandbox
+    finally:
+        db_module.default_db_path = original
+
+
+@pytest.fixture(scope="session")
+def default_db_sandbox(_sandbox_default_db_path):
+    """沙箱库路径（需要断言"缺省库在哪"的用例显式声明依赖，别猜）。"""
+    return _sandbox_default_db_path
+
 
 # ---------------------------------------------------------------------------
 # Sample bar‑data factories

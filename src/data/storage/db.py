@@ -84,7 +84,8 @@ def _dt_str(dt: datetime) -> str:
 # （status / final_verdict / reasoning 等）在白名单内允许更新，状态机合法性由
 # research/lifecycle.py 代码层强制。设计出处：详设 §4.1/§5.5/§6.3/§6.6.7/§6.7。
 # ---------------------------------------------------------------------------
-_LIVE_LISTS_DDL = """CREATE TABLE IF NOT EXISTS portfolio_live_lists (
+_LIVE_LISTS_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS portfolio_live_lists (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     list_date TEXT NOT NULL,              -- 决策日（交易日）
     strategy_version_id TEXT NOT NULL,
@@ -96,7 +97,13 @@ _LIVE_LISTS_DDL = """CREATE TABLE IF NOT EXISTS portfolio_live_lists (
     reconciled_at TEXT,
     created_at TEXT DEFAULT (datetime('now','localtime')),
     UNIQUE(user_id, list_date, strategy_version_id)
-);"""
+)""",
+)
+# 语句**元组**而非整段 SQL 是硬要求：存量库迁移在 `BEGIN IMMEDIATE` 事务内
+# 重建本表，而 `executescript` 会隐式提交（实测：executescript 之后
+# conn.in_transaction=False、ROLLBACK 报 "no transaction is active"）——
+# 整段迁移的原子性会从本表重建处断开（R25A-F7）。调用方逐语句 execute。
+_LIVE_LISTS_DDL = ";\n".join(_LIVE_LISTS_STATEMENTS) + ";\n"
 
 
 # engine_unfilled 的完整 DDL（表 + 索引 + append-only 触发器），单一来源。
@@ -1242,7 +1249,10 @@ class Database:
                 conn.execute(
                     "ALTER TABLE portfolio_live_lists RENAME TO portfolio_live_lists_old"
                 )
-                conn.executescript(_LIVE_LISTS_DDL)
+                # R25A-F7：逐语句 execute（executescript 的隐式提交会把本段
+                # 迁移的原子性从中切断——见 _LIVE_LISTS_STATEMENTS 的注记）。
+                for _stmt in _LIVE_LISTS_STATEMENTS:
+                    conn.execute(_stmt)
                 conn.execute(
                     "INSERT INTO portfolio_live_lists (list_date, strategy_version_id,"
                     " user_id, as_of, engine_run_id, target_json, reconcile_json,"

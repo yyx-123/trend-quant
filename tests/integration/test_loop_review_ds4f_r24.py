@@ -278,15 +278,27 @@ def test_rejected_requires_paired_significance():
 
 
 def test_bucket_permutation_p_has_floor_and_gate_is_five_percent():
-    """R24A-F2：p 必须有 (b+1)/(B+1) 下限（此前可报 0.0，被 BH 当最强证据）。"""
+    """R24A-F2：p 必须有 (b+1)/(B+1) 下限（此前可报 0.0，被 BH 当最强证据）。
+
+    T001 核查改钉：本用例原有第三条断言是**源码文本钉**
+    （`"_n_perm = 2000" in src`）——只钉实现里的变量名，钉不住"计算真用了 2000
+    次"；而 R25A-F12 要修的落库值（基线写死 200）它完全看不到。改为行为级：
+    常量单一来源 + p 下限跟着**同一个**常量走；落库值（baseline.n_permutations）
+    由 `tests/integration/test_research_evaluations.py::test_bucket_analysis_monotonicity`
+    的端到端断言钉住。
+    """
+    from research.evaluations import bucket as bucket_mod
     from research.evaluations.bucket import permutation_p_value
 
     assert permutation_p_value(1.0, [0.1] * 200) > 0.0
     assert abs(permutation_p_value(1.0, [0.1] * 200) - 1.0 / 201.0) < 1e-12
+
+    n_perm = bucket_mod._N_PERMUTATIONS
+    assert n_perm == 2000, f"置换次数应为 2000（分辨率 0.005→0.0005），得到 {n_perm}"
+    # 下限公式必须跟着实际使用的 B：B 次置换 → 最小非零 p = 1/(B+1)
+    assert abs(permutation_p_value(1.0, [0.1] * n_perm) - 1.0 / (n_perm + 1)) < 1e-12
+
     src = (ROOT / "src" / "research" / "evaluations" / "bucket.py").read_text(encoding="utf-8")
-    assert "_n_perm = 2000" in src and "range(_n_perm)" in src, (
-        "置换次数应提到 2000（分辨率 0.005 → 0.0005）"
-    )
     assert "n_comparable_diffs" in src, "单调性必须只统计有限的相邻差（空桶语义）"
 
 

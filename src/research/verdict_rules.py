@@ -278,7 +278,14 @@ def suggest_backtest_verdict(evidence: dict, rules: dict | None = None) -> str:
          and seg["delta_sharpe"] <= rules["regime_collapse_delta_sharpe"])
         for seg in regime.values()
     )
-    is_plateau = plateau is None or plateau.get("verdict") != "peak"
+    # 高原门的两处语义（T001 核查收口 R1-P2-6）：
+    # - `plateau is None` 放行是**设计规定的例外**而非漏网：模块互换类 diff 没有
+    #   数值参数可扰动、无高原可言（GLM53F-P2-1③），由其
+    #   `plateau_evidence_absent` 告警显式可见（该告警不阻断 confirmed）。
+    # - `verdict == "unknown"` **不放行**：那是"探查过但证据不足"（邻域点 <2 /
+    #   无可用邻域，见 plateau_verdict），与"通过"不可区分就等于让证据不足的
+    #   实验拿到 confirmed。此前实现为 `!= "peak"` → unknown 与 plateau 同路放行。
+    is_plateau = plateau is None or plateau.get("verdict") == "plateau"
     # GLM53F-P2-1②：小样本用 t 分布临界（自由度 n_pairs−1），不退回 z；
     # R23A-F1：判定逻辑收敛到 paired_gate_ok 单一真源（h2h 同用）
     paired_ok = paired_gate_ok(paired, rules=rules)

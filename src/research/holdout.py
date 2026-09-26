@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import secrets
+
 import pandas as pd
 
 from research.errors import HoldoutError
@@ -113,7 +115,13 @@ def grant_token(
         if get_experiment(db, str(experiment_id)) is None:
             raise HoldoutError(f"experiment not found: {experiment_id}")
     with db.connect() as conn:
-        tid = alloc_id(conn, "holdout_tokens", "H", width=4)
+        # 凭证不可猜（R23-P1a 收口）：此前 id 是 4 位顺序号（H0001…），而
+        # MCP 曾接受调用方直传 token、CLI 至今有 --token——顺序号 = 可猜的
+        # **自授权凭证**（实测 AI 传全局 token 即越过样本外门并消费人发的凭证）。
+        # R23 的修复只撤掉了 MCP 的裸 token 参数、未改 id 空间；这里保留
+        # 顺序号作人类可读前缀（审计"第几号放行"），后缀加 12 位十六进制
+        # 随机段（≈48 bit）——猜号路径关闭，消费仍按完整 id 精确匹配。
+        tid = f"{alloc_id(conn, 'holdout_tokens', 'H', width=4)}-{secrets.token_hex(6)}"
         conn.execute(
             """INSERT INTO holdout_tokens (id, granted_by, purpose, experiment_id)
                VALUES (?, ?, ?, ?)""",

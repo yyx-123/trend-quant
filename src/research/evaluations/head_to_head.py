@@ -227,14 +227,14 @@ def run_head_to_head(db, experiment: dict, ctx: dict) -> dict:
             "已记 None，判定按 inconclusive)"
         )
     elif d_band is not None and len(joined) >= 30:
-        # 配对门（R23A-F1）：显著性 = 配对 t ≥ max(min_t_stat, t_crit(n−1)) 且
-        # 差序列 DSR > min_dsr_on_diff，**且**区块 bootstrap 置信带不含 0
-        # （带本身是配对构造，保留为双重确认而非 AND 一票否决）。
-        # R24A-F3：判定口径与 backtest **统一到 `paired_gate_ok`**（单尾 5%）。
-        # 此前 h2h 额外要求"区块 bootstrap 置信带整段不含 0"（≈单尾 2.5%），
-        # 于是同一份配对证据在 h2h 与 backtest 下可得出相反判定（合成 AR(1)
-        # ρ=0.3、t≈1.9 时 backtest 门过而带含 0 的比例 99%）。置信带保留为
-        # **展示证据**（`delta_sharpe_band`）不再当门；门的等效 α 一并落库。
+        # 配对门（R23A-F1 引入、R24A-F3 与 backtest 统一到 `paired_gate_ok`）：
+        # 显著性 = 配对 t ≥ max(min_t_stat, t_crit(n−1)) **且**差序列
+        # DSR > min_dsr_on_diff（注意：缺省 min_dsr_on_diff=0 时该腿恒真，
+        # evidence.dsr_gate_binding=False 如实标注"没有多重检验折扣"）。
+        # 区块 bootstrap 置信带（delta_sharpe_band）**只是展示证据、不当门**：
+        # 此前 h2h 额外要求"带整段不含 0"（≈单尾 2.5%），于是同一份配对证据在
+        # h2h 与 backtest 下可得出相反判定（合成 AR(1) ρ=0.3、t≈1.9 时
+        # backtest 门过而带含 0 的比例 99%）。门的等效 α 一并落库。
         paired_ok = paired_gate_ok(paired_stats, rules=_rules)
         evidence["gate_alpha"] = 0.05
         evidence["gate"] = "paired_t_one_sided_5pct"

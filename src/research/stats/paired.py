@@ -21,9 +21,10 @@ from research.stats.psr import dsr, moments, psr
 def t_sf_one_sided(t_stat: float, df: int) -> float:
     """单尾 p 值 P(T > t_stat)，自由度 df（0/1 时退化为 0.5 的保守值）。
 
-    与判定门同零假设、同方向（H1: ΔSharpe > 0）。用 ``scipy`` 的 t 分布；
-    仅在"模块只产出配对 t（如 head_to_head 无 psr_on_diff）"时用于课题 FDR 家族
-    （R23A-F3/F4）。
+    与判定门同零假设、同方向（H1: ΔSharpe > 0）。走 ``research.stats.tdist``
+    的无依赖 t 分布实现（R24B-F1：判定主路径曾 import scipy，而部署口径的
+    ``.venv`` 没有 scipy → 该环境下所有实验 failed）；本函数只用于"模块仅产出
+    配对 t（如 head_to_head 无 psr_on_diff）"时的课题 FDR 家族（R23A-F3/F4）。
     """
     from research.stats.tdist import t_sf
 

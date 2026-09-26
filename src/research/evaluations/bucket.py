@@ -32,6 +32,11 @@ from research.evaluations.event import parse_event_spec
 
 FEATURES = ("atr_pct", "momentum_20", "er_10")
 
+# 随机置换次数（R24A-F2 从 200 提到 2000；R25A-F12：此前"提常量并共用"只做了
+# 一半——计算用局部 2000，而返回基线的 `n_permutations` 仍写死 200，落库值错
+# 10×，读者据该字段判断置换分辨率会得出错误结论）。单一来源。
+_N_PERMUTATIONS = 2000
+
 
 class BucketScanCtx:
     """分桶扫描的逐日上下文（模块级：钉子必须能驱动**真实**上下文与 scan 路径，
@@ -263,7 +268,6 @@ def run_bucket_analysis(db, experiment: dict, ctx: dict) -> dict:
     random_band = None
     monotonicity = None
 
-    _n_perm = 2000
     if len(events) >= n_buckets * 10:
         feat_vals = np.array([f for _, _, f in events])
         quantiles = np.quantile(feat_vals, np.linspace(0, 1, n_buckets + 1))
@@ -327,7 +331,9 @@ def run_bucket_analysis(db, experiment: dict, ctx: dict) -> dict:
         ev_ret = np.array([matrix[t, col] for t, col, _f in events], dtype=float)
         # R24A-F2：B=200 的分辨率只有 0.005（p=0.03 vs 独立复算 0.0142 落在噪声内）、
         # 95 分位带偏高 7.5%。提到 2000（代价：bucket 单次评估多 ~1 秒）。
-        for _ in range(_n_perm):
+        # R25A-F12：计算与落库共用同一个模块常量 `_N_PERMUTATIONS`（单一名字，
+        # 不再有"局部变量"与"基线里写死的数"两条路）。
+        for _ in range(_N_PERMUTATIONS):
             shuffled = rng.permutation(len(events))
             groups = np.array_split(shuffled, n_buckets)
             g_means = []
@@ -391,7 +397,8 @@ def run_bucket_analysis(db, experiment: dict, ctx: dict) -> dict:
         "events": len(events), "evidence": evidence, "warnings": warnings,
     }
     return {
-        "baseline": {"kind": "random_shuffle", "n_permutations": 200,
+        "baseline": {"kind": "random_shuffle",
+                     "n_permutations": int(_N_PERMUTATIONS),
                      "abs95_spread": random_band},
         "evidence": evidence,
         "warnings": warnings,

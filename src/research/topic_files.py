@@ -153,6 +153,16 @@ def _build_manifest(db, exp: dict, verdict_row: dict) -> dict:
                     data_version = run["data_version"]
                     engine_version = run["engine_version"]
                     git_hash = run["git_hash"]
+    if not git_hash:
+        # 非引擎类实验（event/bucket/distribution 的 runs 行 engine_run_id=None）
+        # 此前 git_hash/engine_version 恒 null → 这类**结论没有任何代码血缘**
+        # （T001 核查实测：E0003 即如此，manifest 里 git_hash=null 无法回答
+        # "这条 verdict 是哪份代码产出的"）。退而记录判定生成时刻的指纹
+        # （core.provenance，与 engine 侧同源、含脏树后缀）；精度低于 run 级
+        # （复现仍需知道当时的提交），但把"完全无血缘"变成"有可追溯锚点"。
+        from core.provenance import current_git_hash  # 分层：L4→L0
+
+        git_hash = current_git_hash() or None
     return {
         "experiment_id": exp["id"],
         "spec": spec,

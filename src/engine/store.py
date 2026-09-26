@@ -12,22 +12,64 @@ failed。缓冲不上限——5 年 × 800 标的单次回测子记录量级 ≈
 from __future__ import annotations
 
 import json
-import subprocess
+import re
 
-from engine.models import Account, Fill, Unfilled
+from core.provenance import current_git_hash
+from engine.models import UNFILLED_REASONS, Account, Fill, Unfilled
 
 ENGINE_VERSION = "1.0.0"
 
+_UNFILLED_CHECK_RE = re.compile(r"reason\s+IN\s*\(([^)]*)\)", re.IGNORECASE | re.DOTALL)
 
-def current_git_hash() -> str:
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=5, check=False,
+
+def _schema_reason_whitelist(conn) -> set[str] | None:
+    """从 sqlite_master 解析 engine_unfilled 的 reason CHECK 白名单（无则 None）。"""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='engine_unfilled'"
+    ).fetchone()
+    if row is None:
+        return None
+    if hasattr(row, "keys") and "sql" in row.keys():
+        ddl = row["sql"]
+    else:                                   # row_factory 非 sqlite3.Row 的连接
+        ddl = row[0]
+    if not ddl:
+        return None
+    match = _UNFILLED_CHECK_RE.search(ddl)
+    if match is None:
+        return None
+    return {
+        token.strip().strip("'\"")
+        for token in match.group(1).split(",")
+        if token.strip()
+    }
+
+
+def verify_unfilled_reason_schema(conn) -> None:
+    """开跑前校验「枚举 ↔ 建表 CHECK」一致——把 B1 类事故的失败点前移。
+
+    T001/B1 的形态：matcher 新增未成交原因（below_min_order）而 models 枚举与
+    engine_unfilled 建表 CHECK 未同步 → 长回测跑到收尾、`finish_run` 批量落库时
+    才 `IntegrityError`，全部计算作废（E0004 烧掉 16.4 分钟）。事故修复后补了
+    回归测试，但测试只在 CI/本地跑——进程仍可能在 schema 落后的库上白跑一轮。
+    故在 run 开始时花一次 `sqlite_master` 读，把失败前置到开工之前。
+
+    方向性：**枚举 ⊆ CHECK**。CHECK 是 append-only 历史的白名单，允许保留已
+    退役的旧值（约束不得收紧到读不出旧行）；反之则必然落库失败。
+    """
+    allowed = _schema_reason_whitelist(conn)
+    if allowed is None:
+        # 表缺失或非标准 CHECK 形态（极老库/损坏库）：建表与迁移路径负责，
+        # 此处不越权拦截。
+        return
+    missing = [reason for reason in UNFILLED_REASONS if reason not in allowed]
+    if missing:
+        raise RuntimeError(
+            "engine_unfilled 建表 CHECK 与 engine.models.UNFILLED_REASONS 失同步："
+            f"CHECK 缺 {missing}。触发这些原因的 run 会在 finish_run 落库时"
+            " IntegrityError、整轮计算作废——请先跑一次 init_db()（含增量迁移），"
+            "或同步 db.py 的 DDL 常量（T001/B1）。"
         )
-        return out.stdout.strip() if out.returncode == 0 else ""
-    except Exception:
-        return ""
 
 
 class EngineStore:
@@ -54,6 +96,9 @@ class EngineStore:
         data_version: int = 0,
     ) -> None:
         with self._db.connect() as conn:
+            # T001/B1 守护：schema 与枚举失同步时，宁可现在失败，也不要在
+            # 跑完长回测后的 finish_run 落库阶段整段作废。
+            verify_unfilled_reason_schema(conn)
             conn.execute(
                 """INSERT INTO engine_runs
                    (run_id, kind, strategy_ref, config_hash, resolved_config_yaml,

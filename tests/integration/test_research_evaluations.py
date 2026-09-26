@@ -152,6 +152,12 @@ def test_bucket_analysis_monotonicity(market, session_topic, registry):
     assert ev["q_spread"] == pytest.approx(-0.00907, abs=1e-3)
     assert ev["random_band_abs95"] is not None and ev["random_band_abs95"] > 0
     assert v["report"]["events"] == 825  # (symbol,事件日) 去重后的事件数（K3-R2 残留修复锚点）
+    # R25A-F12 收口：落库的置换次数必须等于**实际使用**的常量（此前计算用 2000、
+    # 基线字段写死 200 → 据 artifact 判断置换分辨率会得出错误结论）。
+    from research.evaluations.bucket import _N_PERMUTATIONS
+
+    assert _N_PERMUTATIONS == 2000
+    assert v["baseline"]["n_permutations"] == _N_PERMUTATIONS, v["baseline"]
 
 
 def test_distribution_fixed_inconclusive(market, session_topic, registry):

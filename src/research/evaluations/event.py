@@ -418,8 +418,13 @@ def run_event_study(db, experiment: dict, ctx: dict) -> dict:
         boot_means = cluster_bootstrap_means(
             ev_vals_f, ev_days_f, seed=7, block_days=max(int(primary_h), 1)
         )
+        bootstrap_method = "cluster_by_event_day"
         if boot_means is None:      # 单事件日等退化情形 → 退回 iid 并如实告警
             boot_means = _bootstrap_means(ev_vals_f, seed=7)
+            # 落库的 clustering.bootstrap 必须反映**实际所用**方法（T001 核查）：
+            # 此前无条件写 "cluster_by_event_day"，退化分支下 artifact 会声称
+            # 用了簇口径而实际是事件级 iid——与"如实标注"纪律相悖。
+            bootstrap_method = "iid_event_level(degenerate: <2 event days)"
             warnings.append(
                 "cluster_bootstrap_unavailable(事件日不足两个，退回事件级 iid 重抽样"
                 "——重叠/成簇下的显著性是乐观的)"
@@ -454,7 +459,7 @@ def run_event_study(db, experiment: dict, ctx: dict) -> dict:
             "n_event_days": n_event_days,
             "events_per_day": (round(ev_vals_f.size / n_event_days, 3) if n_event_days else None),
             "design_effect": (round(float(design_effect), 3) if design_effect else None),
-            "bootstrap": "cluster_by_event_day",
+            "bootstrap": bootstrap_method,
         }
         # R25A-F1：簇太少时（<10 个事件日）区块重抽无从体现跨日结构 →
         # 不出判定（如实告警），避免 1~5 簇下 53%~86% 的假显著
