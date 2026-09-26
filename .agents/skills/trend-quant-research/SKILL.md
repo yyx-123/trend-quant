@@ -131,7 +131,7 @@ print([ (st['id'], [v['id'] for v in library.list_versions(db, st['id'])]) for s
 | 想看什么 | 读哪里 |
 |---|---|
 | 某标的在历史某日的价格/趋势/指标 | `market_data_qfq(symbol, time)`、`trend_daily`、`indicator_daily`、`trend_rolling_daily`（后两者带 `data_version`，可判断是否陈旧） |
-| 过去某次回测的净值/成交/未成交 | `engine_runs`（血缘：`config_hash`/`data_version`/`git_hash`）→ `engine_daily_nav` / `engine_fills` / `engine_unfilled` / `engine_positions`（**join 必须带 `run_id`**，见 §8.2） |
+| 过去某次回测的净值/成交/未成交 | `engine_runs`（血缘：`config_hash`/`data_version`/`git_hash`）→ `engine_daily_nav` / `engine_fills` / `engine_unfilled` / `engine_positions`（**join 必须带 `run_id`**，见 §8 第 2 条） |
 | 过去某批批量回测的结果与对比 | `batch_backtest_runs` → `batch_backtest_cells`（逐标的逐策略指标）+ `batch_backtest_symbol_features` |
 | 历史手工交易与盈亏 | `manual_trades` |
 | 历史投研结论 | `research_*` 台账（§0.1 的 `ledger`）+ `research/topics/` 文件 + `docs/` |
@@ -142,6 +142,7 @@ PYTHONPATH=src .venv/Scripts/python.exe -c "
 import sqlite3; c=sqlite3.connect('file:data/trend_quant.db?mode=ro',uri=True); c.row_factory=sqlite3.Row
 for r in c.execute(\"select time,close from market_data_qfq where symbol='510300.SS' order by time desc limit 5\"): print(dict(r))
 "
+```
 
 ## 7. 健康度自查（先查再信任何"最新"数字）
 
