@@ -185,7 +185,8 @@ print('snapshot', c.execute('select kind,computed_at from dashboard_snapshot ord
 
 ## 9. 已知未闭合项（2026-09-26，影响你的判断）
 
-- event_study 簇膨胀未完全校准（只有"最小事件日门"兜底）；周/月 K 的 qfq 与本地日 K 聚合口径不一致；`instrument_metadata.start_date` 全 NULL → "新股无涨跌幅限制"不生效；ST ±5% 幅度未建模；成交价未做 tick 取整、过户费未计（后三者会改变**全部历史回测数字**，属"重定基线"范畴，改之前不要拿旧数字与新数字直接比）。
+- event_study 簇膨胀未完全校准（只有"最小事件日门"兜底）；周/月 K 的 qfq 与本地日 K 聚合口径不一致；`instrument_metadata.start_date` 全 NULL → "新股无涨跌幅限制"不生效；ST ±5% 幅度未建模；成交价未做 tick 取整、过户费未计。
+  **其中「周/月 qfq 口径」「tick 取整」「过户费」三类一旦修好会改变全部历史回测数字**——属"重定基线"范畴，改之前不要拿旧数字与新数字直接比。
 - DSR 阈值（`min_dsr_on_diff`）与 plateau 的 low_confidence 是否应阻断 confirmed：待用户裁决。
 - 生产库 147 条历史噪声（读取面已清噪、入库行未改）。
 - 审查循环 `docs/26-09-23-投研基建开发/review/loop-review-ds4f/` R25 未闭合；外部复核结论见 `docs/26-09-26-首次投研任务-仓位管理/2026-09-26-外部复核发现与处置记录.md`（含"哪些'已修'其实没修"的清单）。
