@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -172,6 +173,39 @@ def test_audit_records_calls(db_with_bars):
     assert row["caller_layer"] == "research"
     assert row["as_of"] == "2024-03-13"
     assert row["data_version"] > 0
+
+
+def test_production_indicator_rolling_trend(test_db):
+    """w_trend/m_trend 直取：列名分派 + as_of 截断 + NaN（预热）不产值。"""
+    frame = pd.DataFrame([
+        {"time": pd.Timestamp(d), "w_trend": w, "m_trend": m}
+        for d, w, m in [
+            (date(2024, 3, 11), 3.0, np.nan),   # m 预热 NaN
+            (date(2024, 3, 12), 11.0, 7.5),
+            (date(2024, 3, 13), 12.0, 8.0),
+            (date(2024, 3, 14), 13.0, 8.5),     # 在 as_of 之后，不可见
+        ]
+    ])
+    test_db.save_rolling_trend_many([("510300.SS", frame)])
+    gw = Gateway(test_db)
+    out = gw.get_production_indicator(
+        symbols=["510300.SS"], name="w_trend", since="2024-03-01",
+        as_of=date(2024, 3, 13), caller_layer="research",
+    )
+    assert list(out["510300.SS"].index) == [date(2024, 3, 11), date(2024, 3, 12), date(2024, 3, 13)]
+    assert out["510300.SS"].iloc[-1] == pytest.approx(12.0)
+    out_m = gw.get_production_indicator(
+        symbols=["510300.SS"], name="m_trend", since="2024-03-01",
+        as_of=date(2024, 3, 13), caller_layer="research",
+    )
+    # 预热 NaN 不产值，首个可见值是 3-12
+    assert list(out_m["510300.SS"].index) == [date(2024, 3, 12), date(2024, 3, 13)]
+    assert out_m["510300.SS"].iloc[0] == pytest.approx(7.5)
+    with pytest.raises(ValueError):
+        gw.get_production_indicator(
+            symbols=["510300.SS"], name="nope", since="2024-03-01",
+            as_of=date(2024, 3, 13), caller_layer="research",
+        )
 
 
 # ----------------------------------------------------------------------

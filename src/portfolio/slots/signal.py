@@ -340,6 +340,57 @@ class TrendScoreCrossSignal:
         return events
 
 
+class TrendFilterSignal:
+    """趋势值状态过滤（生产指标直取：trend_score / w_trend / m_trend）。
+
+    与 trend_score_cross 的"事件"语义不同，本模块是**状态**语义（always_entry
+    的条件版）：最新趋势值 > threshold 的成员每日都发 entry 候选，由 rank/轮换
+    决定买谁；不发退出时退出完全归轮换/风控管（月度缓冲轮换骨架下无日度退出
+    磨损，E0025 的换手爆炸教训）。exit_below 可选三态开关：值 < exit_below
+    （如月维度 <-9 进入负相位）当日发一次 exit——迟钝但低频的崩溃退出。
+
+    日/周/月三维阈值口径沿相位研究标定：日 ±5、周/月 ±9
+    （docs/26-09-14-trend-periods）。
+    """
+
+    def __init__(self, params: dict) -> None:
+        self.indicator = str(params.get("indicator", "trend_score"))
+        self.threshold = float(params.get("threshold", 5.0))
+        self.exit_below = params.get("exit_below")
+        self.exit_below = float(self.exit_below) if self.exit_below is not None else None
+        self._series: dict[str, pd.Series] = {}
+
+    def prepare_with_gateway(self, bound_gateway, symbols: list[str], since) -> None:
+        self._series = bound_gateway.get_production_indicator(
+            symbols=symbols, name=self.indicator, since=since
+        )
+
+    def scan(self, ctx, members) -> list[SignalEvent]:
+        events: list[SignalEvent] = []
+        today = ctx.date
+        for m in members:
+            series = self._series.get(m.symbol)
+            if series is None or series.empty:
+                continue
+            upto = series[series.index <= today]
+            if upto.empty:
+                continue
+            cur = float(upto.iloc[-1])
+            if not np.isfinite(cur):
+                continue
+            if cur > self.threshold:
+                events.append(SignalEvent(
+                    symbol=m.symbol, kind="entry", date=today,
+                    meta={"indicator": self.indicator, "value": cur},
+                ))
+            elif self.exit_below is not None and cur < self.exit_below:
+                events.append(SignalEvent(
+                    symbol=m.symbol, kind="exit", date=today,
+                    meta={"indicator": self.indicator, "value": cur},
+                ))
+        return events
+
+
 class AlwaysEntrySignal:
     """对所有成员每日发 entry（benchmark 用，如买入持有）。"""
 
@@ -432,6 +483,16 @@ def register_signal_modules(registry=REGISTRY) -> None:
             "valid_days": {"type": "integer", "default": 5, "min": 1, "max": 20},
         },
         description="趋势值上/下穿阈值（生产指标）",
+    ))
+    registry.register(ModuleSpec(
+        slot="signal", name="trend_filter", version=1, factory=TrendFilterSignal,
+        params_schema={
+            "indicator": {"type": "string", "choices": ("trend_score", "w_trend", "m_trend"),
+                          "default": "trend_score"},
+            "threshold": {"type": "number", "default": 5.0},
+            "exit_below": {"type": "number"},
+        },
+        description="趋势值状态过滤（日/周/月维度状态入场 + 可选负相位退出）",
     ))
     registry.register(ModuleSpec(
         slot="signal", name="always_entry", version=1, factory=AlwaysEntrySignal,

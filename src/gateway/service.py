@@ -119,29 +119,47 @@ class Gateway:
     ) -> dict[str, pd.Series]:
         """生产指标直取（详设 §2.2：少数参数稳定的生产指标继续走既有缓存）。
 
-        当前支持 name="trend_score"（trend_daily 缓存，default 参数集、
-        最新 formula_version）；as_of 之后的数据一律不返回。
+        支持 name="trend_score"（trend_daily 缓存，default 参数集、
+        最新 formula_version）与 name="w_trend"/"m_trend"
+        （trend_rolling_daily 滚动周/月趋势值）；as_of 之后的数据一律不返回。
         """
-        if name != "trend_score":
+        if name not in ("trend_score", "w_trend", "m_trend"):
             raise ValueError(f"unsupported production indicator: {name}")
         as_of_day = as_of.date() if isinstance(as_of, datetime) else as_of
-        rows = self._db.load_trend_daily_bulk(str(since), param_set="default")
         wanted = {str(s).strip().upper() for s in symbols}
         out: dict[str, pd.Series] = {}
-        values: dict[str, list] = {}
-        for r in rows:
-            symbol = r["symbol"]
-            if symbol not in wanted:
-                continue
-            day = pd.Timestamp(r["time"]).date()
-            if day > as_of_day:
-                continue
-            values.setdefault(symbol, []).append((day, r["trend_score"]))
-        for symbol, items in values.items():
-            items.sort(key=lambda x: x[0])
-            out[symbol] = pd.Series(
-                [v for _, v in items], index=[d for d, _ in items], dtype=float
+        if name == "trend_score":
+            values: dict[str, list] = {}
+            rows = self._db.load_trend_daily_bulk(str(since), param_set="default")
+            for r in rows:
+                symbol = r["symbol"]
+                if symbol not in wanted:
+                    continue
+                day = pd.Timestamp(r["time"]).date()
+                if day > as_of_day:
+                    continue
+                values.setdefault(symbol, []).append((day, r["trend_score"]))
+            for symbol, items in values.items():
+                items.sort(key=lambda x: x[0])
+                out[symbol] = pd.Series(
+                    [v for _, v in items], index=[d for d, _ in items], dtype=float
+                )
+        else:
+            frames = self._db.load_rolling_trend_many(
+                sorted(wanted), start=str(since)
             )
+            column = name  # w_trend / m_trend 与列名一致
+            for symbol, df in frames.items():
+                if column not in df.columns or df.empty:
+                    continue
+                s = df[["time", column]].dropna(subset=[column])
+                days = [pd.Timestamp(t).date() for t in s["time"]]
+                keep = [(d, v) for d, v in zip(days, s[column].to_numpy(dtype=float))
+                        if d <= as_of_day]
+                if keep:
+                    out[symbol] = pd.Series(
+                        [v for _, v in keep], index=[d for d, _ in keep], dtype=float
+                    )
         self.audit.record(
             caller_layer=caller_layer,
             run_id=run_id,

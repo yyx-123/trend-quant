@@ -258,6 +258,63 @@ def test_trend_score_cross_wired_produces_events(test_db, registry):
     assert hits > 0, "趋势值穿越阈值应产出入场事件"
 
 
+def test_trend_filter_state_gating_and_exit(registry):
+    """trend_filter 行为钉（状态语义，与 trend_score_cross 的事件语义相对）：
+    >threshold 每日发 entry 候选；exit_below 负相位当日发 exit；无趋势带
+    （threshold 与 exit_below 之间）不产事件；缺数据/NaN 成员静默跳过。"""
+    panel = _panel()
+    # M00 趋势值三段：负相位(-12) × 30 → 无趋势(3) × 20 → 正相位(12) × 30
+    vals = np.concatenate([
+        np.full(30, -12.0), np.full(20, 3.0), np.full(30, 12.0),
+    ])
+    series = pd.Series(vals, index=[d for d in panel.dates])
+
+    class _GW:
+        def __init__(self, name):
+            self.name = name
+
+        def get_production_indicator(self, *, symbols, name, since, **kw):
+            assert name == self.name
+            return {"M00.SS": series}
+
+    from portfolio.slots.universe import UniverseMember
+
+    m = registry.require("trend_filter@1", slot="signal").factory(
+        {"indicator": "m_trend", "threshold": 9.0, "exit_below": -9.0}
+    )
+    m.prepare_with_gateway(_GW("m_trend"), ["M00.SS"], panel.dates[0])
+
+    ctx_neg = _ctx(panel, 10)
+    events = m.scan(ctx_neg, [UniverseMember("M00.SS")])
+    assert [(e.kind, e.symbol) for e in events] == [("exit", "M00.SS")]
+
+    ctx_none = _ctx(panel, 40)
+    assert m.scan(ctx_none, [UniverseMember("M00.SS")]) == []
+
+    ctx_pos = _ctx(panel, 60)
+    events = m.scan(ctx_pos, [UniverseMember("M00.SS")])
+    assert len(events) == 1 and events[0].kind == "entry"
+    assert events[0].meta["indicator"] == "m_trend" and events[0].meta["value"] == pytest.approx(12.0)
+
+    # 状态语义：正相位段内每日重复发 entry（候选由 rank/轮换消费）
+    assert len(m.scan(_ctx(panel, 61), [UniverseMember("M00.SS")])) == 1
+
+    # 缺数据成员静默跳过；不设 exit_below 时不发退出
+    m2 = registry.require("trend_filter@1", slot="signal").factory(
+        {"indicator": "m_trend", "threshold": 9.0}
+    )
+    m2.prepare_with_gateway(_GW("m_trend"), ["M00.SS"], panel.dates[0])
+    assert m2.scan(ctx_neg, [UniverseMember("M00.SS")]) == []
+    assert m2.scan(ctx_neg, [UniverseMember("ZZ.SS")]) == []
+
+    # 参数域：indicator 越界值应被 schema 拒绝
+    from portfolio.registry import validate_params
+
+    spec = registry.require("trend_filter@1", slot="signal")
+    _, errors = validate_params(spec.params_schema, {"indicator": "q_trend"})
+    assert errors
+
+
 def test_rank_modules_order(registry):
     panel = _panel()
     ctx = _ctx(panel, DAYS_N - 1)
