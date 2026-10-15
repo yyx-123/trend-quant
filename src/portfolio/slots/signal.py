@@ -475,6 +475,87 @@ class CalendarTomSignal:
         return events
 
 
+class LogbiasZoneSignal:
+    """刘晨明乖离率区间信号（广发策略减法版复刻：2025-09-14《如何区分主线是
+    调整还是终结？》首提除法版，2025-09-21《6大指标看居民入市》修订为减法版）。
+
+    指标：logbias = (ln(close) − EMA(ema_n)(ln close)) × 100，数值近似偏离
+    均线的百分比。减法版规则（默认阈值即原文阈值）：
+    - entry：bias ∈ [entry_low, entry_high]（默认 5~15，“甜点区”——不追
+      >15 过热、不碰 <5 转弱）。状态语义：带内每日发候选（沿 trend_filter
+      形态，月度缓冲轮换骨架下由 rank/轮换决定买谁）。valid_days>0 时附加
+      新鲜度约束：最近一次上穿 entry_low 须在 valid_days 日内（事件研究取
+      1 = 纯穿越日事件）。
+    - exit：bias 当日下穿 exit_stop（默认 −5，“大幅跌穿均线离场”），仅穿越
+      当日发一次（沿 ma_cross 口径；持有期的坚守/止损由引擎与风控槽承担）。
+
+    预热保护 2×ema_n 根有效 bar；指标用列内 ffill 价（停牌口径与 ma_cross/
+    ATR 裁决一致）。
+    """
+
+    def __init__(self, params: dict) -> None:
+        self.ema_n = int(params.get("ema_n", 20))
+        self.entry_low = float(params.get("entry_low", 5.0))
+        self.entry_high = float(params.get("entry_high", 15.0))
+        self.exit_stop = float(params.get("exit_stop", -5.0))
+        self.valid_days = int(params.get("valid_days", 0))
+        self.warmup = 2 * self.ema_n
+        self._ready = None
+
+    def prepare(self, panel) -> None:
+        close = _close_df(panel)
+        filled = _filled_df(panel, "close")
+        vals = filled.to_numpy(dtype=float)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            logv = np.where(vals > 0, np.log(vals), np.nan)
+        logc = pd.DataFrame(logv, index=filled.index, columns=filled.columns)
+        ema = logc.ewm(span=self.ema_n, adjust=False).mean()
+        bias = (logc - ema).to_numpy(dtype=float) * 100.0
+        below_stop = np.where(np.isnan(bias), False, bias < self.exit_stop)
+        prev_below = np.vstack([np.zeros((1, bias.shape[1]), dtype=bool), below_stop[:-1]])
+        cross_dn_stop = below_stop & (~prev_below)
+        crossed_up = np.where(
+            np.isnan(bias), False,
+            np.vstack([np.zeros((1, bias.shape[1]), dtype=bool),
+                       (bias[:-1] < self.entry_low) & (bias[1:] >= self.entry_low)]),
+        )
+        self._ready = {
+            "bias": bias,
+            "valid": close.notna().cumsum().to_numpy(),
+            "cross_dn_stop": cross_dn_stop,
+            "last_up": _last_true_idx(crossed_up),
+        }
+
+    def scan(self, ctx, members) -> list[SignalEvent]:
+        r = self._ready
+        t = ctx.panel.upto
+        events: list[SignalEvent] = []
+        for m in members:
+            col = ctx.panel.symbol_col(m.symbol)
+            if col is None:
+                continue
+            if r["valid"][t, col] < self.warmup:
+                continue
+            b = r["bias"][t, col]
+            if not np.isfinite(b):
+                continue
+            if r["cross_dn_stop"][t, col]:
+                events.append(SignalEvent(
+                    symbol=m.symbol, kind="exit", date=ctx.date,
+                    meta={"value": b},
+                ))
+            elif self.entry_low <= b <= self.entry_high:
+                if self.valid_days > 0:
+                    lu = r["last_up"][t, col]
+                    if lu < 0 or (t - lu) >= self.valid_days:
+                        continue
+                events.append(SignalEvent(
+                    symbol=m.symbol, kind="entry", date=ctx.date,
+                    meta={"event_date": ctx.date.isoformat(), "value": b},
+                ))
+        return events
+
+
 class RandomEntrySignal:
     """随机入场（猴子基准，合法默认！）：每日随机抽 per_day 个成员发 entry。
 
@@ -584,4 +665,15 @@ def register_signal_modules(registry=REGISTRY) -> None:
             "days_after": {"type": "integer", "default": 3, "min": 1, "max": 10},
         },
         description="月历TOM：持有月末倒数days_end日+下月前days_after日（默认1+3=4日）",
+    ))
+    registry.register(ModuleSpec(
+        slot="signal", name="logbias_zone", version=1, factory=LogbiasZoneSignal,
+        params_schema={
+            "ema_n": {"type": "integer", "default": 20, "min": 5, "max": 120},
+            "entry_low": {"type": "number", "default": 5.0},
+            "entry_high": {"type": "number", "default": 15.0},
+            "exit_stop": {"type": "number", "default": -5.0},
+            "valid_days": {"type": "integer", "default": 0, "min": 0, "max": 120},
+        },
+        description="刘晨明乖离率区间：(lnC-EMA(n)lnC)×100 甜点区[5,15]入场/跌穿-5离场（状态语义）",
     ))
