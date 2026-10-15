@@ -405,6 +405,76 @@ class AlwaysEntrySignal:
         ]
 
 
+class CalendarTomSignal:
+    """月历效应 TOM（Turn-of-Month）：持有月末倒数 ``days_end`` 个交易日 +
+    下月前 ``days_after`` 个交易日（Ariel 1987 / Lakonishok & Smidt 1988；
+    通用复刻口径 days_end=1, days_after=3 → 每月持有 4 个交易日）。
+
+    事件语义（entry 当日收盘成交 → 持有窗内每日收益全取）：
+    - entry：月末倒数第 ``days_end + 1`` 个交易日发出（该日收盘买入，
+      月末 ``days_end`` 天的收益与下月前 ``days_after`` 天的收益全部捕获）；
+    - exit：下月第 ``days_after`` 个交易日发出（该日收盘卖出）。
+
+    日历由面板交易日索引按自然月分组推导，确定性、无拟合参数。数据末月
+    的下月交易日不足 ``days_after`` 天时整个结构跳过（不猜不完整的月）。
+    """
+
+    def __init__(self, params: dict) -> None:
+        self.days_end = max(1, int(params.get("days_end", 1)))
+        self.days_after = max(1, int(params.get("days_after", 3)))
+        self._entry_days: set[int] = set()
+        self._exit_days: set[int] = set()
+        self._valid: np.ndarray | None = None
+
+    def prepare(self, panel) -> None:
+        close = _close_df(panel)
+        self._valid = close.notna().to_numpy()
+        ds = list(close.index)
+        entry_days: set[int] = set()
+        exit_days: set[int] = set()
+        if ds:
+            keys = [(d.year, d.month) for d in ds]
+            ranges: list[tuple[int, int]] = []  # 每个连续同月段 [start, end]
+            s = 0
+            for i in range(1, len(ds) + 1):
+                if i == len(ds) or keys[i] != keys[s]:
+                    ranges.append((s, i - 1))
+                    s = i
+            for k in range(len(ranges) - 1):
+                _cur_s, cur_e = ranges[k]
+                nxt_s, nxt_e = ranges[k + 1]
+                if nxt_e - nxt_s + 1 < self.days_after:
+                    continue  # 下月交易日不足：结构不完整，跳过
+                entry_t = cur_e - self.days_end
+                if entry_t < 0:
+                    continue
+                entry_days.add(entry_t)
+                exit_days.add(nxt_s + self.days_after - 1)
+        self._entry_days = entry_days
+        self._exit_days = exit_days
+
+    def scan(self, ctx, members) -> list[SignalEvent]:
+        t = ctx.panel.upto
+        events: list[SignalEvent] = []
+        if t in self._entry_days:
+            for m in members:
+                col = ctx.panel.symbol_col(m.symbol)
+                if col is None or not self._valid[t, col]:
+                    continue
+                events.append(SignalEvent(
+                    symbol=m.symbol, kind="entry", date=ctx.date,
+                    meta={"event_date": ctx.date.isoformat(),
+                          "days_end": self.days_end, "days_after": self.days_after},
+                ))
+        elif t in self._exit_days:
+            for m in members:
+                col = ctx.panel.symbol_col(m.symbol)
+                if col is None:
+                    continue
+                events.append(SignalEvent(symbol=m.symbol, kind="exit", date=ctx.date, meta={}))
+        return events
+
+
 class RandomEntrySignal:
     """随机入场（猴子基准，合法默认！）：每日随机抽 per_day 个成员发 entry。
 
@@ -506,4 +576,12 @@ def register_signal_modules(registry=REGISTRY) -> None:
             "per_day": {"type": "integer", "default": 3, "min": 1, "max": 50},
         },
         description="随机入场（猴子基准）",
+    ))
+    registry.register(ModuleSpec(
+        slot="signal", name="calendar_tom", version=1, factory=CalendarTomSignal,
+        params_schema={
+            "days_end": {"type": "integer", "default": 1, "min": 1, "max": 5},
+            "days_after": {"type": "integer", "default": 3, "min": 1, "max": 10},
+        },
+        description="月历TOM：持有月末倒数days_end日+下月前days_after日（默认1+3=4日）",
     ))
