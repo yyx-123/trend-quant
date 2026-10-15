@@ -1,0 +1,43 @@
+{
+  "experiment_id": "E0123",
+  "spec": {
+    "event": {
+      "module": "logbias_zone@1",
+      "params": {
+        "valid_days": 1
+      }
+    },
+    "event_side": "exit",
+    "expect": "negative",
+    "horizons": [
+      5,
+      10,
+      20,
+      40,
+      60
+    ],
+    "primary_horizon": 20,
+    "universe": [
+      "510050.SS",
+      "510300.SS",
+      "510500.SS",
+      "512100.SS",
+      "159915.SZ"
+    ]
+  },
+  "evaluation_module": "event_study@1",
+  "engine_runs": [],
+  "data_version": 20987,
+  "engine_version": null,
+  "git_hash": "45c4b55-dirty+6",
+  "runs": [
+    {
+      "window_start": "2015-01-01",
+      "window_end": "2024-12-31",
+      "window_kind": "sample",
+      "holdout_touched": false
+    }
+  ],
+  "generated_at": "2026-10-15 20:06:51",
+  "note": "复现 = spec 本身：research rerun <experiment_id>（声明式实验）；data_version 变化 = 数据已重述，差异显式标出"
+}

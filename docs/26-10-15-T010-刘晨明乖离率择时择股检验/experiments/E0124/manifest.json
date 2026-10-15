@@ -1,0 +1,105 @@
+{
+  "experiment_id": "E0124",
+  "spec": {
+    "base": "blank-base@1",
+    "diff": [
+      {
+        "params": {
+          "asset_type": "all",
+          "min_amount20": 100000000
+        },
+        "slot": "universe",
+        "to": "liquidity_filter@1"
+      },
+      {
+        "params": {
+          "ema_n": 20,
+          "entry_high": 15.0,
+          "entry_low": 5.0,
+          "exit_stop": -5.0,
+          "valid_days": 0
+        },
+        "slot": "signal",
+        "to": "logbias_zone@1"
+      },
+      {
+        "params": {
+          "lookback": 252
+        },
+        "slot": "rank",
+        "to": "by_momentum@1"
+      },
+      {
+        "params": {
+          "slots": 75
+        },
+        "slot": "sizing",
+        "to": "fixed_slots@1"
+      },
+      {
+        "slot": "portfolio_risk",
+        "to": [
+          {
+            "module": "slot_limit@1",
+            "params": {
+              "max_positions": 10
+            }
+          },
+          {
+            "module": "vol_target@1",
+            "params": {
+              "lookback": 60,
+              "target_vol": 0.1
+            }
+          }
+        ]
+      },
+      {
+        "params": {},
+        "slot": "position_risk",
+        "to": "none@1"
+      },
+      {
+        "params": {
+          "action_gate": {
+            "freq": "monthly"
+          },
+          "buffer": 0.05,
+          "lookback": 252,
+          "max_swaps": 1
+        },
+        "slot": "execution",
+        "to": "buffered_rotation@1"
+      }
+    ],
+    "expect": "positive",
+    "window": [
+      "2015-01-01",
+      "2024-12-31"
+    ]
+  },
+  "evaluation_module": "portfolio_backtest@1",
+  "engine_runs": [
+    "R20261015-200754-224126",
+    "R20261015-200835-573932"
+  ],
+  "data_version": 20987,
+  "engine_version": "1.0.0",
+  "git_hash": "45c4b55-dirty+6",
+  "runs": [
+    {
+      "window_start": "2015-01-01",
+      "window_end": "2024-12-31",
+      "window_kind": "sample",
+      "holdout_touched": false
+    },
+    {
+      "window_start": "2015-01-01",
+      "window_end": "2024-12-31",
+      "window_kind": "sample",
+      "holdout_touched": false
+    }
+  ],
+  "generated_at": "2026-10-15 20:09:00",
+  "note": "复现 = spec 本身：research rerun <experiment_id>（声明式实验）；data_version 变化 = 数据已重述，差异显式标出"
+}
