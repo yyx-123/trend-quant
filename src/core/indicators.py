@@ -85,6 +85,29 @@ def efficiency_ratio(series: pd.Series, period: int = 10) -> pd.Series:
     return er.fillna(0.0)
 
 
+def ulcer_index(
+    close: pd.Series | pd.DataFrame, period: int = 14,
+) -> pd.Series | pd.DataFrame:
+    """Rolling Ulcer Index in percentage points.
+
+    Each drawdown is measured from that row's trailing ``period`` high, then
+    the last ``period`` squared drawdowns are averaged and square-rooted.
+    A complete value therefore needs ``2 * period - 1`` contiguous bars.
+    Missing-data policy (for example, forward-filling suspensions) belongs to
+    the caller; this function requires full valid windows.
+    """
+    if period < 2:
+        raise ValueError("period must be >= 2")
+    c = (
+        close.apply(pd.to_numeric, errors="coerce")
+        if isinstance(close, pd.DataFrame)
+        else pd.to_numeric(close, errors="coerce")
+    )
+    rolling_high = c.rolling(period, min_periods=period).max()
+    drawdown_pct = (c / rolling_high - 1.0) * 100.0
+    return drawdown_pct.pow(2).rolling(period, min_periods=period).mean().pow(0.5)
+
+
 def rsi(close: pd.Series, period: int = 14) -> pd.Series:
     """Wilder-smoothed RSI.
 

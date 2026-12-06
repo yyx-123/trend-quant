@@ -18,6 +18,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
+from core.indicators import ulcer_index
 from portfolio.registry import REGISTRY, ModuleSpec
 
 
@@ -556,6 +557,76 @@ class LogbiasZoneSignal:
         return events
 
 
+class UlcerRegimeSignal:
+    """滚动溃疡指数的穿越事件（T011 研究模块）。
+
+    cross_up：UI 上穿 threshold，发 exit（风险升高）；relief：此前 20 日
+    UI 曾达 relief_threshold、随后下穿 threshold，发 entry；takeprofit /
+    stoploss 在 cross_up 上分别附加 N 日涨幅 >=momentum_min / <0 的代理条件。
+    所有事件只在穿越当日出现，不持续发候选。
+    """
+
+    def __init__(self, params: dict) -> None:
+        self.mode = str(params.get("mode", "cross_up"))
+        if self.mode not in ("cross_up", "relief", "takeprofit", "stoploss"):
+            raise ValueError(f"unknown ulcer regime mode: {self.mode}")
+        self.period = int(params.get("period", 14))
+        self.threshold = float(params.get("threshold", 5.0))
+        self.relief_threshold = float(params.get("relief_threshold", 10.0))
+        self.momentum_lookback = int(params.get("momentum_lookback", 60))
+        self.momentum_min = float(params.get("momentum_min", 0.20))
+        self.warmup = 2 * self.period - 1
+        self._ready = None
+
+    def prepare(self, panel) -> None:
+        close = _close_df(panel)
+        filled = _filled_df(panel, "close")
+        ui = ulcer_index(filled, self.period)
+        momentum = filled / filled.shift(self.momentum_lookback) - 1.0
+        prior_pain = ui.rolling(20, min_periods=5).max().shift(1)
+        self._ready = {
+            "ui": ui.to_numpy(dtype=float),
+            "momentum": momentum.to_numpy(dtype=float),
+            "prior_pain": prior_pain.to_numpy(dtype=float),
+            "valid": close.notna().cumsum().to_numpy(),
+        }
+
+    def scan(self, ctx, members) -> list[SignalEvent]:
+        r = self._ready
+        t = ctx.panel.upto
+        if t < 1:
+            return []
+        events: list[SignalEvent] = []
+        for m in members:
+            col = ctx.panel.symbol_col(m.symbol)
+            if col is None or r["valid"][t, col] < self.warmup:
+                continue
+            cur, prev = r["ui"][t, col], r["ui"][t - 1, col]
+            if not np.isfinite(cur) or not np.isfinite(prev):
+                continue
+            mom = r["momentum"][t, col]
+            fired = False
+            if self.mode == "relief":
+                prior = r["prior_pain"][t, col]
+                fired = prev >= self.threshold > cur and prior >= self.relief_threshold
+            else:
+                crossed = prev < self.threshold <= cur
+                if self.mode == "cross_up":
+                    fired = crossed
+                elif self.mode == "takeprofit":
+                    fired = crossed and np.isfinite(mom) and mom >= self.momentum_min
+                elif self.mode == "stoploss":
+                    fired = crossed and np.isfinite(mom) and mom < 0.0
+            if fired:
+                events.append(SignalEvent(
+                    symbol=m.symbol,
+                    kind="entry" if self.mode == "relief" else "exit",
+                    date=ctx.date,
+                    meta={"ui": float(cur), "momentum": float(mom) if np.isfinite(mom) else None},
+                ))
+        return events
+
+
 class RandomEntrySignal:
     """随机入场（猴子基准，合法默认！）：每日随机抽 per_day 个成员发 entry。
 
@@ -649,6 +720,19 @@ def register_signal_modules(registry=REGISTRY) -> None:
         slot="signal", name="always_entry", version=1, factory=AlwaysEntrySignal,
         params_schema={},
         description="每日对所有成员发 entry（benchmark 用）",
+    ))
+    registry.register(ModuleSpec(
+        slot="signal", name="ulcer_regime", version=1, factory=UlcerRegimeSignal,
+        params_schema={
+            "mode": {"type": "string", "default": "cross_up",
+                     "choices": ("cross_up", "relief", "takeprofit", "stoploss")},
+            "period": {"type": "integer", "default": 14, "min": 5, "max": 120},
+            "threshold": {"type": "number", "default": 5.0, "min": 0.1, "max": 50.0},
+            "relief_threshold": {"type": "number", "default": 10.0, "min": 0.1, "max": 80.0},
+            "momentum_lookback": {"type": "integer", "default": 60, "min": 20, "max": 300},
+            "momentum_min": {"type": "number", "default": 0.20, "min": -0.99, "max": 10.0},
+        },
+        description="溃疡指数穿越：升高退出/修复入场/涨幅条件下的止盈止损代理",
     ))
     registry.register(ModuleSpec(
         slot="signal", name="random_entry", version=1, factory=RandomEntrySignal,

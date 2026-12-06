@@ -14,7 +14,9 @@ time_stop / none（§4.3.1 全族）。
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 
+from core.indicators import ulcer_index
 from engine import stops as eng_stops
 from engine.models import ExitOrderIntent, Position, StopState
 from portfolio.registry import REGISTRY, ModuleSpec
@@ -356,6 +358,43 @@ class TimeStopModule:
         return intent
 
 
+class UlcerProfitModule:
+    """真实浮盈达到 profit_min 后，UI 上穿 threshold → 尾盘止盈。"""
+
+    def __init__(self, params: dict) -> None:
+        self.period = int(params.get("period", 14))
+        self.threshold = float(params.get("threshold", 5.0))
+        self.profit_min = float(params.get("profit_min", 0.20))
+
+    def estimate_stop(self, ctx, symbol: str) -> float | None:
+        return None
+
+    def init_stop(self, ctx, fill) -> StopState:
+        bar = _today_bar(ctx, fill.symbol)
+        high = bar["high"] if bar and bar.get("high") else fill.fill_price
+        return eng_stops.init_none(
+            entry_price=fill.fill_price, entry_day_high=high,
+            atr_including_entry=_atr(ctx, fill.symbol, 0, 20),
+        )
+
+    def evaluate(self, ctx, position: Position) -> ExitOrderIntent | None:
+        bar = _today_bar(ctx, position.symbol)
+        intent = None
+        series = ctx.panel.series(position.symbol, "close")
+        if bar is not None and position.entry_price > 0 and len(series) >= 2 * self.period - 1:
+            ui = ulcer_index(pd.Series(series).ffill(), self.period).to_numpy(dtype=float)
+            cur, prev = ui[-1], ui[-2]
+            profit = bar["close"] / position.entry_price - 1.0
+            if (np.isfinite(cur) and np.isfinite(prev) and prev < self.threshold <= cur
+                    and profit >= self.profit_min):
+                intent = ExitOrderIntent(
+                    symbol=position.symbol, decision_date=ctx.date,
+                    fill_mode="tail", source="stop", reason="ulcer_profit",
+                )
+        _finish(ctx, position, bar)
+        return intent
+
+
 class NoneRiskModule:
     """none：不止损（heat 记 None 并告警由报告层处理；benchmark 用）。"""
 
@@ -427,6 +466,15 @@ def register_position_risk_modules(registry=REGISTRY) -> None:
         slot="position_risk", name="time_stop", version=1, factory=TimeStopModule,
         params_schema={"max_days": {"type": "integer", "default": 20, "min": 1, "max": 500}},
         description="时间止损（持有 N 日强制离场）",
+    ))
+    registry.register(ModuleSpec(
+        slot="position_risk", name="ulcer_profit", version=1, factory=UlcerProfitModule,
+        params_schema={
+            "period": {"type": "integer", "default": 14, "min": 5, "max": 120},
+            "threshold": {"type": "number", "default": 5.0, "min": 0.1, "max": 50.0},
+            "profit_min": {"type": "number", "default": 0.20, "min": 0.0, "max": 10.0},
+        },
+        description="真实浮盈达标后，溃疡指数上穿阈值 → 尾盘止盈",
     ))
     registry.register(ModuleSpec(
         slot="position_risk", name="none", version=1, factory=NoneRiskModule,
