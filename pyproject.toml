@@ -16,7 +16,9 @@ dependencies = [
   "email-validator>=2.2.0",
   "httpx>=0.28.0",
   "tickflow[all]==0.1.24",
-  "chinese_calendar>=1.10.0",
+  # 交易日历库：>=1.12.1 才带 2027 年节假日数据（每年 12 月随国务院
+  # 次年安排发布后执行 `pip install -U chinese_calendar` 并重启服务）
+  "chinese_calendar>=1.12.1",
   "python-dotenv>=1.0.0",
   "mcp>=1.0.0"
 ]

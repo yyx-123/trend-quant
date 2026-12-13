@@ -186,11 +186,13 @@ def calendar_data_status() -> dict:
             is_workday(date(now.year + 1, 1, 4))
         except NotImplementedError:
             stale_years.append(now.year + 1)
+    missing_years = "、".join(str(y) for y in stale_years)
     return {
         "stale": bool(stale_years),
         "stale_years": stale_years,
         "message": (
-            "交易日历数据过期：请执行 pip install --upgrade chinese_calendar 后重启服务"
+            f"交易日历数据过期（缺 {missing_years} 年）：请执行 "
+            "pip install --upgrade chinese_calendar 后重启服务"
             if stale_years
             else ""
         ),
