@@ -16,7 +16,7 @@ import re
 from datetime import date
 
 from research.errors import IntakeRejected, LifecycleError
-from research.ledger import alloc_id, dumps, loads
+from research.ledger import alloc_id, dumps, loads, row_to_dict
 from research.lifecycle import get_experiment
 from research.sessions import require_session
 from research.topics import require_open_topic
@@ -362,6 +362,7 @@ def propose_experiment(
     spec: dict,
     hypothesis: str,
     parent_experiment_id: str | None = None,
+    protocol_cell_id: str | None = None,
     registry=None,
     allow_duplicate: bool = False,
 ) -> dict:
@@ -421,6 +422,7 @@ def propose_experiment(
     # 这里先 `BEGIN IMMEDIATE` 拿写锁再 COUNT，INSERT 同事务提交（相等等待由
     # busy_timeout=30s 兜底）；另加唯一索引兜底（见 db.py 的
     # ux_research_experiments_line_attempt），撞号会当场报错而不是静默污染。
+    protocol_cell = None
     subject_key = module.subject_key(spec or {}) if module is not None else ""
 
     status = "queued" if not reasons else "rejected_intake"
@@ -428,6 +430,27 @@ def propose_experiment(
 
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        planned = conn.execute(
+            "SELECT 1 FROM research_charters WHERE topic_id = ? LIMIT 1", (topic_id,)
+        ).fetchone()
+        if planned is not None and not protocol_cell_id:
+            reasons.append("planned topics require protocol_cell_id for every new experiment")
+        if protocol_cell_id:
+            from research import plans
+
+            try:
+                protocol_cell = plans._validate_cell_for_experiment(
+                    conn,
+                    protocol_cell_id=protocol_cell_id,
+                    topic_id=topic_id,
+                    evaluation_module=evaluation_module,
+                    spec=spec or {},
+                )
+            except Exception as exc:
+                reasons.append(f"protocol cell validation failed: {exc}")
+        if reasons:
+            status = "rejected_intake"
+            reject_reason = "; ".join(reasons)
         # 查重**在同一事务内**（R23B-F10）：此前查重用独立连接、位于立即事务之前，
         # 两个进程只要都停在"查重通过、INSERT 之前"就会各自落一条真实验
         # （实测：同 spec/同研究线落库 2 条，拿到 attempt 1 与 2），"完全重复硬拒"
@@ -482,6 +505,24 @@ def propose_experiment(
                 reject_reason,
             ),
         )
+        if protocol_cell is not None and not reasons:
+            from research import plans
+
+            try:
+                plans.link_experiment_to_cell(
+                    db,
+                    experiment_id=exp_id,
+                    protocol_cell_id=protocol_cell_id,
+                    conn=conn,
+                )
+            except Exception as exc:
+                reasons.append(f"protocol cell link failed: {exc}")
+                status = "rejected_intake"
+                reject_reason = "; ".join(reasons)
+                conn.execute(
+                    "UPDATE research_experiments SET status = 'rejected_intake', reject_reason = ? WHERE id = ?",
+                    (reject_reason, exp_id),
+                )
 
     exp = get_experiment(db, exp_id)
     if reasons:
@@ -498,6 +539,14 @@ def get_experiment_detail(db, experiment_id: str, registry=None) -> dict | None:
         return None
     exp["spec"] = loads(exp.get("spec_json"), {})
     exp["verdicts"] = list_verdicts(db, experiment_id)
+    with db.connect() as conn:
+        link = conn.execute(
+            """SELECT l.*, c.protocol_id FROM research_experiment_protocol_links l
+               JOIN research_protocol_cells c ON c.id = l.protocol_cell_id
+               WHERE l.experiment_id = ?""",
+            (experiment_id,),
+        ).fetchone()
+    exp["protocol_link"] = row_to_dict(link)
     return exp
 
 
@@ -562,4 +611,17 @@ def rerun_experiment(db, *, experiment_id: str, session_id: str) -> dict:
                 int(original["attempt_index"]),
             ),
         )
+        original_link = conn.execute(
+            "SELECT protocol_cell_id FROM research_experiment_protocol_links WHERE experiment_id = ?",
+            (experiment_id,),
+        ).fetchone()
+        if original_link is not None:
+            from research import plans
+
+            plans.link_experiment_to_cell(
+                db,
+                experiment_id=new_id,
+                protocol_cell_id=original_link["protocol_cell_id"],
+                conn=conn,
+            )
     return get_experiment(db, new_id)

@@ -248,67 +248,8 @@ def _holdout_spec(base_ref, atr_mul: float = 2.0):
     }
 
 
-def _fake_mcp_tools():
-    tools: dict = {}
-
-    class FakeMCP:
-        def tool(self):
-            def deco(fn):
-                tools[fn.__name__] = fn
-                return fn
-            return deco
-
-    from trend_mcp.research_tools import register_research_tools
-
-    register_research_tools(FakeMCP())
-    return tools
 
 
-def test_mcp_dispatch_envelope_reports_run_failure(market, registry, monkeypatch):
-    """R22B-F2（P2）：MCP 的 dispatch 必须表达"跑了但失败"及原因。
-
-    修复前成功时 `dispatch.status` 恒 null（verdict 行没有 status 键）、失败时
-    只有 `{"mode":"sync","status":"failed"}` 而**没有原因**（如"缺 holdout token"），
-    顶层 `status` 还是运行前的 `queued` 快照——模型据此把失败读成"已跑完"。
-    """
-    from trend_mcp import research_tools as rt
-
-    env = _env(market, registry)
-    service = _service_on(market, registry)
-    tools = _fake_mcp_tools()
-    monkeypatch.setattr(rt, "_service", lambda: service)
-    monkeypatch.setattr(
-        rt, "_ai_session",
-        lambda db, ctx=None: sessions.ensure_channel_session(
-            db, session_id="ai-mcp-probe", label="AI（MCP·probe）", channel="mcp"
-        ),
-    )
-
-    res = tools["research_propose_experiment"](
-        topic_id=env["topic"]["id"], evaluation_module="portfolio_backtest@1",
-        spec=_holdout_spec(env["versions"]["base-v1"]),
-        hypothesis="MCP 通道的运行信封必须说明失败与原因", run=True,
-    )
-    assert res["ok"] is True, res
-    dispatch = res["dispatch"]
-    assert dispatch["mode"] == "sync"
-    assert dispatch["run_status"] == "failed", f"run 失败必须如实标记：{dispatch}"
-    assert "holdout" in (dispatch["error"] or ""), f"失败原因必须透出：{dispatch}"
-    assert res["status"] == "failed", f"顶层 status 必须是库内真实状态，得到 {res['status']}"
-
-    # 补上 token 后同一步必须成功（fail-closed 不是"永远失败"）
-    from research.holdout import grant_token
-
-    grant_token(
-        market, session_id=env["session"]["session_id"],
-        purpose="钉子：验证 MCP holdout 通路（放行靠血缘自动带出）",
-        experiment_id=res["experiment_id"],
-    )
-    # R23B-F1：MCP 不再接受 caller 直传 token（4 位顺序号可猜 = 自授权）。
-    # 放行只能来自"人把 token 绑定到本实验/本复现链" —— 这里正是那条路径：
-    # 复现链回溯自动带出父实验的 token。
-    res2 = tools["research_rerun_experiment"](experiment_id=res["experiment_id"], run=True)
-    assert res2["dispatch"]["run_status"] == "ran", res2
 
 
 def test_holdout_token_follows_parent_for_reproduction(market, registry):
@@ -454,7 +395,7 @@ def test_cli_run_command_dispatches_parked_experiment(market, registry):
 
     # 1) 登记但不跑（CLI 侧"攒一批"）
     parked = subprocess.run(
-        [sys.executable, str(root / "scripts" / "research_cli.py"), "--db", str(market.db_path),
+        [sys.executable, str(root / "scripts" / "research_cli.py"), "--db", str(market.db_path), "--market-db", str(market.db_path),
          "propose-experiment", "--topic", env["topic"]["id"],
          "--eval", "portfolio_backtest@1", "--spec", json.dumps(spec),
          "--hypothesis", "攒批实验必须有显式派发入口"],
@@ -467,7 +408,7 @@ def test_cli_run_command_dispatches_parked_experiment(market, registry):
 
     # 2) 再跑（新入口）
     ran = subprocess.run(
-        [sys.executable, str(root / "scripts" / "research_cli.py"), "--db", str(market.db_path),
+        [sys.executable, str(root / "scripts" / "research_cli.py"), "--db", str(market.db_path), "--market-db", str(market.db_path),
          "run", exp_id],
         capture_output=True, text=True, cwd=str(root), timeout=600, check=False,
     )
@@ -477,7 +418,7 @@ def test_cli_run_command_dispatches_parked_experiment(market, registry):
 
     # 3) 非 queued 状态再派发 → 明确拒绝（幂等保护，不重复烧试次）
     again = subprocess.run(
-        [sys.executable, str(root / "scripts" / "research_cli.py"), "--db", str(market.db_path),
+        [sys.executable, str(root / "scripts" / "research_cli.py"), "--db", str(market.db_path), "--market-db", str(market.db_path),
          "run", exp_id],
         capture_output=True, text=True, cwd=str(root), timeout=180, check=False,
     )

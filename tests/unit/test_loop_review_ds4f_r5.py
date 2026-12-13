@@ -190,7 +190,7 @@ def test_degenerate_leg_warning_is_persisted_in_verdict_record(test_db, monkeypa
     version = _strategy_version(test_db, "degen-warning-line")
     flat, normal = _nav_series(True), _nav_series(False)
 
-    def fake_run(db, *, config, registry, run_params, strategy_ref):
+    def fake_run(db, *, market_db=None, config, registry, run_params, strategy_ref):
         deg = str(strategy_ref).startswith("experiment:")
         return {"run_id": None, "daily_nav": flat if deg else normal, "trades": [],
                 "orders": [], "unfilled": [], "warnings": []}
@@ -223,7 +223,7 @@ def test_head_to_head_degenerate_payload_has_no_noise(test_db, monkeypatch):
     b = _strategy_version(test_db, "h2h-line-b")
     flat, normal = _nav_series(True), _nav_series(False)
 
-    def fake_run(db, *, config, registry, run_params, strategy_ref):
+    def fake_run(db, *, market_db=None, config, registry, run_params, strategy_ref):
         deg = str(strategy_ref).endswith("b@1")  # b 腿退化
         return {"run_id": None, "daily_nav": flat if deg else normal, "trades": [],
                 "orders": [], "unfilled": [], "warnings": []}

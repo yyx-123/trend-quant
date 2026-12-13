@@ -18,11 +18,14 @@ from research.errors import LifecycleError
 _logger = get_logger(__name__)
 
 
-def run_experiment(db, experiment_id: str, *, registry, holdout_token: str | None = None) -> dict:
+def run_experiment(
+    db, experiment_id: str, *, registry, market_db=None, holdout_token: str | None = None
+) -> dict:
     """执行一个已 queued 的实验到 evaluating（平台 verdict 已生成）。
 
     返回最新 verdict 行；工程失败时实验转 failed 并返回实验行。
     """
+    market_db = db if market_db is None else market_db
     exp = lifecycle.require_experiment(db, experiment_id)
     if exp["status"] != "queued":
         raise LifecycleError(f"experiment {experiment_id} not queued (status={exp['status']})")
@@ -38,7 +41,9 @@ def run_experiment(db, experiment_id: str, *, registry, holdout_token: str | Non
 
     lifecycle.transition(db, experiment_id, "running")
     try:
-        parts = module.runner(db, exp, {"registry": registry, "holdout_token": holdout_token})
+        parts = module.runner(db, exp, {
+            "registry": registry, "market_db": market_db, "holdout_token": holdout_token,
+        })
         lifecycle.transition(db, experiment_id, "evaluating")
         touched = any(r.get("holdout_touched") for r in parts.get("runs", []))
         if touched:

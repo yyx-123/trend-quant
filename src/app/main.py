@@ -29,7 +29,6 @@ from app.routers import (
     instruments,
     manual_trade,
     market_view,
-    research_ledger,
     rule_backtest,
     subject_market,
 )
@@ -103,7 +102,10 @@ async def lifespan(app: FastAPI):
     窗口内，会把某个测试的临时 lambda 永久绑进服务命名空间。
     """
     _data_dir().mkdir(parents=True, exist_ok=True)
-    db = db_module.init_db()
+    schema_profile = (
+        "legacy" if getattr(app.state, "research_enabled", False) else "production"
+    )
+    db = db_module.init_db(schema_profile=schema_profile)
     _ensure_builtin_admin(db)
 
     def backup_job() -> None:
@@ -315,7 +317,10 @@ async def lifespan(app: FastAPI):
         scheduler_manager.start(
             update_job=update_job,
             intraday_snapshot_job=intraday_snapshot_job,
-            live_list_job=lambda: live_daily_list_job(settings),
+            live_list_job=(
+                (lambda: live_daily_list_job(settings))
+                if getattr(app.state, "live_list_enabled", False) else None
+            ),
             industry_sync_job=industry_sync_job,
             backup_job=backup_job,
             intraday_period_job=intraday_period_job,
@@ -325,12 +330,11 @@ async def lifespan(app: FastAPI):
     app.state.settings = settings
     app.state.scheduler_manager = scheduler_manager
 
-    # 投研基建：research worker（有界并发池）随 app 启动；测试环境
-    # （TREND_QUANT_DISABLE_SCHEDULER=1）不起后台线程。
-    # 降级保护：worker 启动链上任一失败（坏草稿/
-    # 库忙/磁盘满）只降级研究栈，不得穿出 lifespan 拖垮整个 app——存量
-    # 业务（看板/回测/MCP）与本次新增代码共享启动路径。
-    if not _background_tasks_disabled():
+    # Service 与后台 Worker 分离：研究开启但调度关闭时，Web/同步服务仍可用；
+    # 研究关闭时不导入研究模块，也不存在可重建服务的默认库 fallback。
+    app.state.research_worker = None
+    app.state.research_service = None
+    if getattr(app.state, "research_enabled", False):
         try:
             from portfolio.slots import REGISTRY as _REGISTRY
             from portfolio.slots import ensure_builtins as _ensure
@@ -340,21 +344,19 @@ async def lifespan(app: FastAPI):
 
             _ensure()
             load_reviewed_modules(db, _REGISTRY)
-            research_worker = ResearchWorker(db, registry=_REGISTRY, max_workers=2)
-            research_worker.submit_all_queued()  # 启动补偿：上次进程退出遗留的 queued 实验
-            research_worker.start()
+            research_worker = None
+            if not disable_scheduler:
+                research_worker = ResearchWorker(db, registry=_REGISTRY, max_workers=2)
+                research_worker.submit_all_queued()
+                research_worker.start()
             app.state.research_worker = research_worker
             app.state.research_service = ResearchService(
                 db, registry=_REGISTRY, worker=research_worker
             )
         except Exception:
-            logger.exception("research worker startup failed — degrading to no research stack")
+            logger.exception("research service startup failed — degrading to no research stack")
             app.state.research_worker = None
             app.state.research_service = None
-    else:
-        app.state.research_worker = None
-        app.state.research_service = None
-
 
     logger.info("Application started")
     try:
@@ -367,10 +369,6 @@ async def lifespan(app: FastAPI):
         logger.info("Application stopped")
 
 
-app = FastAPI(title="Trend ETF System", version="0.1.0", lifespan=lifespan)
-
-
-@app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     # 4xx is client noise (internet scanners hit 404 constantly); only 5xx
     # indicates a server-side problem worth investigating.
@@ -389,7 +387,6 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
     )
 
 
-@app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     # Keep a traceback in app.log; without this handler uncaught errors only
     # reach stderr/journald with no request context.
@@ -416,8 +413,7 @@ def _compute_asset_version() -> str:
     return digest.hexdigest()[:12] or "1"
 
 
-app.state.asset_version = _compute_asset_version()
-_STARTUP_ASSET_VERSION = app.state.asset_version
+_STARTUP_ASSET_VERSION = _compute_asset_version()
 
 
 class AssetVersionMiddleware:
@@ -614,54 +610,68 @@ class AuthWallMiddleware:
         await self.app(scope, receive, send_with_renewed_cookie)
 
 
-app.add_middleware(AuthWallMiddleware)
-app.add_middleware(SlowRequestMiddleware)
-app.add_middleware(AssetVersionMiddleware)
-# Compress larger JSON/HTML bodies (backtest results, market series). The
-# app sits directly behind the frp relay with no nginx in between, so
-# compression must happen here; browsers decompress natively.
-app.add_middleware(GZipMiddleware, minimum_size=1000)
-
-
-if static_dir.exists():
-    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
-
-app.include_router(rule_backtest.router)
-app.include_router(instruments.router)
-app.include_router(market_view.router)
-app.include_router(subject_market.router)
-app.include_router(manual_trade.router)
-app.include_router(batch_backtest.router)
-app.include_router(auth.router)
-app.include_router(research_ledger.router)
-
-
-@app.get("/", include_in_schema=False)
 async def root_redirect() -> RedirectResponse:
     """The legacy overview page was removed; land on the subject dashboard."""
     return RedirectResponse(url="/subject-market")
 
-# ── MCP SSE endpoint (optional, requires `mcp` package) ──────────────
-# 机对机通道：登录墙豁免（AuthWall 提前放行），由 McpBearerMiddleware 做
-# Bearer token 鉴权（TREND_MCP_TOKENS，token→用户映射）；写工具的用户身份
-# 完全来自 token 映射，不再以工具参数传密码。
-# ImportError 收窄：只有可选依赖 `mcp` 缺席才静默
-# 跳过挂载；trend_mcp.server 内部链上的任何 ImportError（如 research_tools
-# 的坏导入）属于代码错误——移出 try，fail-fast 暴露，而不是被误报为
-# "MCP package not installed" 后 /mcp 整个静默消失。
-try:
-    import mcp  # noqa: F401
-except ImportError:
-    logger.info("MCP package not installed – skipping /mcp endpoint")
-else:
-    from app.mcp_auth import McpBearerMiddleware, load_mcp_tokens
-    from trend_mcp.server import mcp as _mcp_app
 
-    _mcp_tokens = load_mcp_tokens()
-    if not _mcp_tokens:
-        logger.warning(
-            "TREND_MCP_TOKENS 未配置：/mcp 通道将对所有请求返回 401（失败关闭），"
-            "请在 .env 配置 tokenA=username[,tokenB=username2] 后重启"
+def create_app(
+    *,
+    research_enabled: bool | None = None,
+    live_list_enabled: bool | None = None,
+) -> FastAPI:
+    """装配一个独立核心应用实例，不在导入期固化功能开关。"""
+    research = env.research_enabled() if research_enabled is None else bool(research_enabled)
+    live = env.live_list_enabled() if live_list_enabled is None else bool(live_list_enabled)
+    application = FastAPI(title="Trend ETF System", version="0.1.0", lifespan=lifespan)
+    application.state.research_enabled = research
+    application.state.live_list_enabled = live
+    application.state.asset_version = _STARTUP_ASSET_VERSION
+    application.add_exception_handler(StarletteHTTPException, http_exception_handler)
+    application.add_exception_handler(Exception, unhandled_exception_handler)
+
+    application.add_middleware(AuthWallMiddleware)
+    application.add_middleware(SlowRequestMiddleware)
+    application.add_middleware(AssetVersionMiddleware)
+    application.add_middleware(GZipMiddleware, minimum_size=1000)
+    if static_dir.exists():
+        application.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    application.include_router(rule_backtest.router)
+    application.include_router(instruments.router)
+    application.include_router(market_view.router)
+    application.include_router(subject_market.router)
+    application.include_router(manual_trade.router)
+    application.include_router(batch_backtest.router)
+    application.include_router(auth.router)
+    if research:
+        from app.routers import research_ledger
+
+        application.include_router(research_ledger.router)
+    application.add_api_route("/", root_redirect, methods=["GET"], include_in_schema=False)
+
+    # 仅保留七个核心 MCP 工具；研究 Agent 使用标准 CLI。
+    try:
+        import mcp  # noqa: F401
+    except ImportError:
+        logger.info("MCP package not installed – skipping /mcp endpoint")
+    else:
+        from app.mcp_auth import McpBearerMiddleware, load_mcp_tokens
+        from trend_mcp.server import mcp as mcp_app
+
+        tokens = load_mcp_tokens()
+        if not tokens:
+            logger.warning(
+                "TREND_MCP_TOKENS 未配置：/mcp 通道将对所有请求返回 401（失败关闭），"
+                "请在 .env 配置 tokenA=username[,tokenB=username2] 后重启"
+            )
+        application.mount("/mcp", McpBearerMiddleware(mcp_app.sse_app(), tokens))
+        logger.info(
+            "MCP SSE endpoint mounted at /mcp/sse (Bearer token auth, %d token(s))",
+            len(tokens),
         )
-    app.mount("/mcp", McpBearerMiddleware(_mcp_app.sse_app(), _mcp_tokens))
-    logger.info("MCP SSE endpoint mounted at /mcp/sse (Bearer token auth, %d token(s))", len(_mcp_tokens))
+    return application
+
+
+# 保留 uvicorn app.main:app 与既有测试/部署入口。
+app = create_app()

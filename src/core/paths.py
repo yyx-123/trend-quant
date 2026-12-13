@@ -42,3 +42,34 @@ def dotenv_path() -> Path:
 
 def default_db_path() -> Path:
     return data_dir() / "trend_quant.db"
+
+
+def resolve_project_path(raw: str | Path) -> Path:
+    path = Path(raw)
+    return path.resolve() if path.is_absolute() else (project_root() / path).resolve()
+
+
+def _override_path(raw: str) -> Path | None:
+    return resolve_project_path(raw) if raw else None
+
+
+def research_db_path() -> Path:
+    from core import env
+
+    return _override_path(env.research_db_path_override()) or (
+        data_dir() / "research" / "trend_quant_research.db"
+    )
+
+
+def research_market_db_path() -> Path:
+    from core import env
+
+    return _override_path(env.research_market_db_path_override()) or default_db_path()
+
+
+def research_topics_dir() -> Path:
+    from core import env
+
+    return _override_path(env.research_topics_dir_override()) or (
+        data_dir() / "research" / "topics"
+    )

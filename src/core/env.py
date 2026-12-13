@@ -47,6 +47,20 @@ def scheduler_disabled() -> bool:
     }
 
 
+def research_enabled() -> bool:
+    """核心应用是否装配研究 Web/Service；独立研究 CLI 不读取此开关。"""
+    return str(os.getenv("TREND_QUANT_RESEARCH_ENABLED", "0")).strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
+def live_list_enabled() -> bool:
+    """live_daily_list 与研究治理解耦，默认不注册该调度任务。"""
+    return str(os.getenv("TREND_QUANT_LIVE_LIST_ENABLED", "0")).strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 def bootstrap_admin_password() -> str:
     """内置管理员引导密码（仅首次创建生效）；空串表示用缺省。"""
     return str(os.getenv("TREND_QUANT_BOOTSTRAP_ADMIN_PASSWORD", "") or "").strip()
@@ -73,10 +87,24 @@ def mcp_allowed_hosts_raw() -> str:
     return str(os.getenv("TREND_MCP_ALLOWED_HOSTS", "") or "")
 
 
+def research_db_path_override() -> str:
+    return str(os.getenv("TREND_QUANT_RESEARCH_DB_PATH", "") or "").strip()
+
+
+def research_market_db_path_override() -> str:
+    return str(os.getenv("TREND_QUANT_RESEARCH_MARKET_DB_PATH", "") or "").strip()
+
+
+def research_market_immutable() -> bool:
+    return str(os.getenv("TREND_QUANT_RESEARCH_MARKET_IMMUTABLE", "0")).strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 def research_topics_dir_override() -> str:
     """研究课题文件夹根目录覆盖（T001/N1：测试/探测统一指到临时目录）。
 
-    背景：课题文件夹命名空间是**仓库级全局**的（research/topics/），而课题
+    背景：新课题默认写入 data/research/topics/，旧 research/topics/ 仅作归档；课题
     id（T001…）按 DB 独立自增——任何用临时/测试 DB 又忘了传 topics_dir 的
     调用（服务面直连、recompute_campaign、MCP 探测）都会往真实目录写
     T001_* 文件夹，并与真实课题撞前缀（materialize 幂等覆盖写）。测试

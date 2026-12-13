@@ -289,16 +289,6 @@ def test_worker_start_refuses_second_live_dispatcher(test_db):
 # ----------------------------------------------------------------------
 
 
-def test_mcp_channel_does_not_write_the_db_directly():
-    """R4A-P3-5：MCP 通道不得自己执行 SQL（会话策略归服务面）。"""
-    import inspect
-    from pathlib import Path
-
-    src = (Path(__file__).resolve().parents[2]
-           / "src" / "trend_mcp" / "research_tools.py").read_text(encoding="utf-8")
-    assert "INSERT " not in src.upper(), "通道内不得出现 INSERT（薄通道厚服务）"
-    assert "ensure_channel_session" in src, "必须经服务面的会话装配函数"
-    _ = inspect
 
 
 def test_session_face_ensure_channel_session_is_idempotent(test_db):

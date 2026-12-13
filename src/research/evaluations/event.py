@@ -22,12 +22,11 @@ spec（模块参数空间的当前快照，非平台 schema）：
 
 from __future__ import annotations
 
+from datetime import datetime, time
 from typing import Any
 
 import numpy as np
 import pandas as pd
-
-from datetime import datetime, time
 
 from portfolio.registry import parse_module_ref
 from portfolio.slots.universe import UniverseMember
@@ -119,6 +118,8 @@ def _subject_key(spec: dict) -> str:
 def run_event_study(db, experiment: dict, ctx: dict) -> dict:
     """评估运行器：平台调用（worker/同步路径共用）。返回 verdict 部件。"""
     from portfolio.slots import ensure_builtins  # noqa: F401  确保内置模块注册
+
+    market_db = (ctx or {}).get("market_db") or db
     from research import holdout
 
     registry = ctx["registry"]
@@ -145,7 +146,7 @@ def run_event_study(db, experiment: dict, ctx: dict) -> dict:
         token_id=(ctx or {}).get("holdout_token"),
     )
 
-    symbols = resolve_universe_symbols(db, spec.get("universe"))
+    symbols = resolve_universe_symbols(market_db, spec.get("universe"))
     liquidity_default = spec.get("universe") in (None, "liquidity_default")
     if context_filter and context_filter.get("benchmark"):
         bm = str(context_filter["benchmark"]).upper()
@@ -153,10 +154,10 @@ def run_event_study(db, experiment: dict, ctx: dict) -> dict:
             symbols = [*symbols, bm]
     panel_warnings: list[str] = []
     panel = load_eval_panel(
-        db, symbols=symbols, start=start, end=end,
+        market_db, symbols=symbols, start=start, end=end,
         experiment_id=experiment["id"],
         min_amount20=DEFAULT_MIN_AMOUNT20 if liquidity_default else None,
-        warnings_out=panel_warnings,
+        warnings_out=panel_warnings, audit_db=db,
     )
 
     # 事件扫描：signal 模块双重身份（§6.1.3）——同一份代码定义事件
@@ -169,7 +170,7 @@ def run_event_study(db, experiment: dict, ctx: dict) -> dict:
     if hasattr(module, "prepare_with_gateway"):
         from gateway.service import Gateway
 
-        _gw = Gateway(db)
+        _gw = Gateway(market_db, audit_db=db)
         _bound = _gw.bind(
             as_of=datetime.combine(pd.Timestamp(end).date(), time(15, 0)),
             caller_layer="research", run_id=experiment["id"],

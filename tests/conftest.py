@@ -70,6 +70,31 @@ def _sandbox_default_db_path(tmp_path_factory):
         db_module.default_db_path = original
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _sandbox_research_runtime(_sandbox_default_db_path, tmp_path_factory):
+    """CLI 子进程也只能看到隔离的 Research/market/topics 路径。"""
+    from data.storage.db import Database
+
+    root = tmp_path_factory.mktemp("research-runtime")
+    market_path = root / "market.db"
+    Database(market_path, schema_profile="market_snapshot")
+    values = {
+        "TREND_QUANT_RESEARCH_DB_PATH": str(root / "research.db"),
+        "TREND_QUANT_RESEARCH_MARKET_DB_PATH": str(market_path),
+        "TREND_QUANT_RESEARCH_TOPICS_DIR": str(root / "topics"),
+    }
+    previous = {key: os.environ.get(key) for key in values}
+    os.environ.update(values)
+    try:
+        yield root
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 @pytest.fixture(scope="session")
 def default_db_sandbox(_sandbox_default_db_path):
     """沙箱库路径（需要断言"缺省库在哪"的用例显式声明依赖，别猜）。"""

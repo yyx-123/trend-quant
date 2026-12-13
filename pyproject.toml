@@ -35,6 +35,10 @@ dev = [
   "ruff>=0.6.0",
   "mcp>=1.0.0",
 ]
+# 组合优化研究（如 T023 的 SciPy SLSQP）按需启用。
+research = [
+  "scipy>=1.16.0,<1.17",
+]
 
 [build-system]
 requires = ["setuptools>=80.0"]

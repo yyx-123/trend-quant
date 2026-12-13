@@ -215,7 +215,7 @@ def check_window(
     # R22 给 MCP 加了裸 token 参数后，4 位顺序号（H0001…）成了可猜的"自授权凭证"
     # （实测 AI 传全局 token 即越过样本外门并消费了人发的凭证），所以：
     # ① 全局 token 必须显式声明用途（`experiment_id` 非空即"这是一次具名实验运行"）；
-    # ② MCP 通道不再接受裸 token（见 trend_mcp.research_tools，只放行绑定到本实验/
+    # ② Agent 统一走 CLI；自动放行只接受绑定到本实验/复现链的 token。
     #    本复现链的 token）。
     # R24B-F6：`"  "` 这类空白是真值、且此前从不校验实验是否存在 → 空白/不存在的
     # experiment_id 都能消费全局 token（fail-open 的边界）。统一 strip + 存在性校验。

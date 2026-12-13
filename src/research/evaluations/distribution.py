@@ -51,6 +51,7 @@ def _subject_key(spec: dict) -> str:
 def run_distribution(db, experiment: dict, ctx: dict) -> dict:
     from research import holdout
 
+    market_db = (ctx or {}).get("market_db") or db
     spec = json.loads(experiment["spec_json"]) if isinstance(experiment["spec_json"], str) else experiment["spec_json"]
     metric = str(spec["metric"])
 
@@ -62,7 +63,7 @@ def run_distribution(db, experiment: dict, ctx: dict) -> dict:
         token_id=(ctx or {}).get("holdout_token"),
     )
 
-    symbols = resolve_universe_symbols(db, spec.get("universe"))
+    symbols = resolve_universe_symbols(market_db, spec.get("universe"))
     # F3（R3A）口径声明：distribution 的 liquidity_default **不做流动性过滤**
     # ——详设 §6.5.4 定义本模块为"全市场池化分布统计"，与 event/bucket 的
     # 可交易池口径不同是设计语义（标定结论按全池分布给出）
@@ -72,8 +73,8 @@ def run_distribution(db, experiment: dict, ctx: dict) -> dict:
     )
     panel_warnings: list[str] = []
     panel = load_eval_panel(
-        db, symbols=symbols, start=start, end=end, experiment_id=experiment["id"],
-        warnings_out=panel_warnings,
+        market_db, symbols=symbols, start=start, end=end, experiment_id=experiment["id"],
+        warnings_out=panel_warnings, audit_db=db,
     )
     matrix = _feature_matrix(panel, metric)
     start_day, end_day = pd.Timestamp(start).date(), pd.Timestamp(end).date()

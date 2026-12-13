@@ -218,22 +218,6 @@ def test_trade_table_does_not_compute_from_chart_payload():
     assert "holding_days" in block and "max_drawdown_pct" in block, "应直接展示后端字段"
 
 
-def test_mcp_promote_errors_are_not_reported_as_internal():
-    """R21B-P2-2（P2）：MCP 通道的业务错误（策略配置/模块注册）必须透真实原因。
-
-    CLI 同调用会给 "position_risk: param atr_mul: -1.0 < min 0.1" 这类可读解释，
-    MCP 此前回 "internal error (see server logs)" → 模型误判平台故障并盲目重试。
-    """
-    from portfolio.strategy import StrategyConfigError
-    from trend_mcp.research_tools import _error_payload
-
-    exc = StrategyConfigError(["position_risk: param atr_mul: -1.0 < min 0.1"])
-    payload = _error_payload(exc)
-    assert payload["ok"] is False
-    assert "atr_mul" in payload["error"], f"业务原因被吞：{payload}"
-
-    internal = _error_payload(RuntimeError("sqlite3.OperationalError: no such table"))
-    assert internal["error"] == "internal error (see server logs)", "内部错误不得透细节"
 
 
 _MACD_PROBE = {

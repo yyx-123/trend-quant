@@ -1,4 +1,4 @@
-"""通道无关的服务面（详设 §6.7）：MCP/CLI/Web 皆为薄通道，服务层唯一。
+"""通道无关的服务面（详设 §6.7）：CLI/Web 皆为薄通道，服务层唯一。
 
 AI 沙箱边界 = 这张清单：组合已审核模块提实验 + 读台账 + 保存模块草稿；
 不能让未过测试门的代码进运行路径、不能改判定规则、不能碰 holdout
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from core.paths import research_topics_dir
 from research import (
     experiments,
     holdout,
@@ -21,27 +22,20 @@ from research import (
 from research.errors import ResearchError
 from research.ledger import loads
 
-# 课题文件夹默认锚定项目根（评审 DS-P3-11：CWD 相对会把产物写错位置）。
-# T001/N1：可用 TREND_QUANT_RESEARCH_TOPICS_DIR 覆盖（core/env 收口）——
-# 课题 id 按 DB 自增而文件夹命名空间全局，测试/探测库忘传 topics_dir 时
-# 会向真实目录泄漏 T001_* 文件夹并撞真实课题前缀；测试 conftest 统一设
-# 覆盖，生产不设、行为不变。
-from core.env import research_topics_dir_override
-
-_TOPICS_OVERRIDE = research_topics_dir_override()
-DEFAULT_TOPICS_DIR = (
-    Path(_TOPICS_OVERRIDE)
-    if _TOPICS_OVERRIDE
-    else Path(__file__).resolve().parents[2] / "research" / "topics"
-)
+# 兼容 recompute 的旧导入；服务实例在构造时动态读取，避免导入期固化环境。
+DEFAULT_TOPICS_DIR = research_topics_dir()
 
 
 class ResearchService:
-    def __init__(self, db, *, registry, worker=None, topics_dir: str | Path | None = None) -> None:
+    def __init__(
+        self, db, *, market_db=None, registry, worker=None,
+        topics_dir: str | Path | None = None,
+    ) -> None:
         self.db = db
+        self.market_db = db if market_db is None else market_db
         self.registry = registry
         self.worker = worker  # ResearchWorker 或 None（同步模式）
-        self.topics_dir = Path(topics_dir or DEFAULT_TOPICS_DIR)
+        self.topics_dir = Path(topics_dir) if topics_dir is not None else research_topics_dir()
 
     # ------------------------------------------------------------------
     # 会话
@@ -58,6 +52,97 @@ class ResearchService:
     def propose_topic(self, *, session_id: str, title: str, question: str) -> dict:
         return topics.create_topic(self.db, session_id=session_id, title=title, question=question)
 
+    def link_legacy(self, **kwargs) -> dict:
+        from research import legacy
+
+        return legacy.create_legacy_link(self.db, **kwargs)
+
+    def list_legacy_links(self, *, topic_id: str | None = None) -> list[dict]:
+        from research import legacy
+
+        return legacy.list_legacy_links(self.db, topic_id=topic_id)
+
+    def create_charter(self, *, session_id: str, topic_id: str, claim_scope: str,
+                       objective: dict, axes: dict, budget: dict, stop_rules: dict,
+                       supersedes: str | None = None, approval: dict | None = None) -> dict:
+        from research import plans
+
+        if supersedes is not None:
+            previous = plans.get_charter(self.db, supersedes)
+            if previous is not None and budget != previous["budget"]:
+                raise ResearchError(
+                    "charter budget changes are not supported through the AI-facing service"
+                )
+        return plans.create_charter(
+            self.db, session_id=session_id, topic_id=topic_id,
+            claim_scope=claim_scope, objective=objective, axes=axes,
+            budget=budget, stop_rules=stop_rules,
+            supersedes=supersedes, approval=approval,
+        )
+
+    def create_protocol(self, *, session_id: str, charter_id: str, cells: list[dict],
+                        supersedes: str | None = None,
+                        trigger_experiment_ids: list[str] | None = None) -> dict:
+        from research import plans
+
+        return plans.create_protocol(
+            self.db, session_id=session_id, charter_id=charter_id, cells=cells,
+            supersedes=supersedes, trigger_experiment_ids=trigger_experiment_ids,
+        )
+
+    def list_charters(self, *, topic_id: str) -> list[dict]:
+        from research import plans
+
+        return plans.list_charters(self.db, topic_id=topic_id)
+
+    def list_protocols(self, *, topic_id: str) -> list[dict]:
+        from research import plans
+
+        return plans.list_protocols(self.db, topic_id=topic_id)
+
+    def get_protocol_cell(self, protocol_cell_id: str) -> dict | None:
+        from research import plans
+
+        return plans.get_protocol_cell(self.db, protocol_cell_id)
+
+    def coverage_topic(self, *, topic_id: str) -> dict:
+        from research import coverage
+
+        return coverage.build_topic_coverage(self.db, topic_id)
+
+    def build_review_input(self, *, topic_id: str, protocol_id: str) -> dict:
+        from research import coverage, plans, topics
+
+        protocol = plans.get_protocol(self.db, protocol_id)
+        if protocol is None:
+            raise ValueError(f"protocol not found: {protocol_id}")
+        charter = plans.get_charter(self.db, protocol["charter_id"])
+        if charter is None or charter["topic_id"] != topic_id:
+            raise ValueError(f"protocol {protocol_id} does not belong to topic {topic_id}")
+        return {
+            "topic": topics.get_topic(self.db, topic_id),
+            "charter": charter,
+            "protocol": protocol,
+            "coverage": coverage.build_topic_coverage(self.db, topic_id),
+            "experiments": self.search_ledger(topic_id=topic_id, include_archived=True),
+        }
+
+    def record_review(self, *, session_id: str, topic_id: str, protocol_id: str,
+                      input_experiment_ids: list[str], reviewer_model: str,
+                      skill_git_hash: str, assessment: dict) -> dict:
+        from research import review
+
+        return review.record_review(
+            self.db, session_id=session_id, topic_id=topic_id, protocol_id=protocol_id,
+            input_experiment_ids=input_experiment_ids, reviewer_model=reviewer_model,
+            skill_git_hash=skill_git_hash, assessment=assessment,
+        )
+
+    def list_reviews(self, *, topic_id: str) -> list[dict]:
+        from research import review
+
+        return review.list_reviews(self.db, topic_id)
+
     def get_topic(self, topic_id: str) -> dict | None:
         topic = topics.get_topic(self.db, topic_id)
         if topic is not None:
@@ -70,10 +155,11 @@ class ResearchService:
     def conclude_topic(
         self, *, topic_id: str, conclusion: str, session_id: str,
         experiment_ids: list[str] | None = None, grade: str | None = None,
+        claim_scope: str | None = None,
     ) -> dict:
         result = topics.conclude_topic(
             self.db, topic_id=topic_id, conclusion=conclusion,
-            experiment_ids=experiment_ids, grade=grade,
+            experiment_ids=experiment_ids, grade=grade, claim_scope=claim_scope,
         )
         self._materialize(topic_id)
         return result
@@ -84,13 +170,14 @@ class ResearchService:
     def propose_experiment(
         self, *, session_id: str, title: str, topic_id: str, evaluation_module: str,
         spec: dict, hypothesis: str, parent_experiment_id: str | None = None,
+        protocol_cell_id: str | None = None,
         allow_duplicate: bool = False, auto_queue: bool = True,
     ) -> dict:
         exp = experiments.propose_experiment(
             self.db, session_id=session_id, title=title, topic_id=topic_id,
             evaluation_module=evaluation_module, spec=spec, hypothesis=hypothesis,
-            parent_experiment_id=parent_experiment_id, registry=self.registry,
-            allow_duplicate=allow_duplicate,
+            parent_experiment_id=parent_experiment_id, protocol_cell_id=protocol_cell_id,
+            registry=self.registry, allow_duplicate=allow_duplicate,
         )
         if auto_queue and self.worker is not None:
             self.worker.submit(exp["id"])
@@ -146,12 +233,43 @@ class ResearchService:
             raise ResearchError(
                 f"only queued experiments can move topics (status={exp['status']})"
             )
+        if exp["topic_id"] == topic_id:
+            return exp
         topics.require_open_topic(self.db, topic_id)
         with self.db.connect() as conn:
-            conn.execute(
-                "UPDATE research_experiments SET topic_id = ? WHERE id = ?",
-                (topic_id, experiment_id),
+            conn.execute("BEGIN IMMEDIATE")
+            target = conn.execute(
+                "SELECT status FROM research_topics WHERE id = ?", (topic_id,)
+            ).fetchone()
+            if target is None or target["status"] != "open":
+                raise ResearchError(f"target topic is not open: {topic_id}")
+            linked = conn.execute(
+                "SELECT protocol_cell_id FROM research_experiment_protocol_links WHERE experiment_id = ?",
+                (experiment_id,),
+            ).fetchone()
+            if linked is not None:
+                raise ResearchError(
+                    "linked experiments cannot move to a different topic; "
+                    "create a new experiment under a compatible protocol cell"
+                )
+            planned = conn.execute(
+                "SELECT 1 FROM research_charters WHERE topic_id = ? LIMIT 1", (topic_id,)
+            ).fetchone()
+            if planned is not None:
+                raise ResearchError(
+                    "unlinked experiments cannot move into a planned topic; "
+                    "create and link a protocol cell instead"
+                )
+            cur = conn.execute(
+                "UPDATE research_experiments SET topic_id = ? "
+                "WHERE id = ? AND status = 'queued' AND topic_id = ?",
+                (topic_id, experiment_id, exp["topic_id"]),
             )
+            if int(cur.rowcount or 0) != 1:
+                raise ResearchError(
+                    f"experiment {experiment_id} move lost the race; "
+                    "status or topic changed concurrently"
+                )
         return lifecycle.get_experiment(self.db, experiment_id)
 
     def rerun_experiment(self, *, experiment_id: str, session_id: str,
@@ -215,6 +333,8 @@ class ResearchService:
             out.append({
                 "id": exp["id"], "title": exp["title"], "topic_id": exp["topic_id"],
                 "evaluation_module": exp["evaluation_module"],
+                "spec": loads(exp.get("spec_json"), {}),
+                "parent_experiment_id": exp.get("parent_experiment_id"),
                 "subject_key": exp["subject_key"], "status": exp["status"],
                 "attempt_index": exp["attempt_index"],
                 "final_verdict": None if latest is None else latest["final_verdict"],
@@ -313,9 +433,10 @@ class ResearchService:
         sessions.require_human_session(self.db, session_id)
         return _campaign(
             self.db, old_module_ref=old_module_ref, new_module_ref=new_module_ref,
-            registry=self.registry, session_id=session_id, limit=limit,
+            registry=self.registry, market_db=self.market_db,
+            session_id=session_id, limit=limit,
             # 物化根必须与服务面一致——否则复核产物落到
-            # 仓库默认目录（`research/topics`）而不是服务配置的 topics_dir
+            # 全局默认目录，而不是服务配置的 topics_dir
             topics_dir=self.topics_dir,
         )
 

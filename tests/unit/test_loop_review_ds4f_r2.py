@@ -211,7 +211,7 @@ def test_wf_plateau_probe_records_window_kind(monkeypatch):
 
     seen: list[dict] = []
 
-    def fake_run(db, *, config, registry, run_params, strategy_ref):
+    def fake_run(db, *, market_db=None, config, registry, run_params, strategy_ref):
         seen.append(dict(run_params))
         d0, d1 = run_params["window"]
         return {"run_id": f"R-{len(seen)}", "daily_nav": [

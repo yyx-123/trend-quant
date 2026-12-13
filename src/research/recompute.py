@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from audit.app_logger import get_logger
+from core import run_freeze
 from research import evaluations, lifecycle, verdict
 from research.ledger import loads
 
@@ -112,6 +113,7 @@ def recompute_campaign(
     old_module_ref: str,
     new_module_ref: str,
     registry,
+    market_db=None,
     session_id: str = "human-default",
     limit: int | None = None,
     topics_dir: str | Path | None = None,
@@ -124,6 +126,7 @@ def recompute_campaign(
     """
     from research.sessions import require_session
 
+    market_db = db if market_db is None else market_db
     require_session(db, session_id)
     targets = find_experiments_using(db, old_module_ref)
     if limit:
@@ -137,7 +140,7 @@ def recompute_campaign(
             skipped.append({"id": exp_id, "reason": "evaluation module not runnable"})
             continue
         new_spec = _rewrite_module_ref(item["spec"], old_ref=old_module_ref, new_ref=new_module_ref)
-        # campaign 没有 holdout token 的传递通路（CLI/MCP 都没有
+        # campaign 没有 holdout token 的传递通路（标准 CLI 没有
         # 参数），触碰过 holdout 的目标实验必然以 HoldoutError 报 failed——
         # 批量复核会"静默丢目标"。这里先判定，命中即按 skipped 显式记账，
         # 让"有哪些目标没复核"在结果里可见（而不是混进 failed 的原因字符串）。
@@ -151,10 +154,11 @@ def recompute_campaign(
         # 复核运行：直接调 runner（不走状态机——原实验已是 verdicted 终态，
         # 复核是台账追加，不是生命周期重开）
         try:
-            parts = module.runner(
-                db, {**exp, "spec_json": json.dumps(new_spec, ensure_ascii=False)},
-                {"registry": registry, "holdout_token": None},
-            )
+            with run_freeze.research_run_frozen(market_db):
+                parts = module.runner(
+                    db, {**exp, "spec_json": json.dumps(new_spec, ensure_ascii=False)},
+                    {"registry": registry, "market_db": market_db, "holdout_token": None},
+                )
         except Exception as exc:  # 复核失败不污染原记录
             failed.append({"id": exp_id, "topic_id": exp.get("topic_id"),
                            "error": str(exc)[:500]})

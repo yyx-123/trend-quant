@@ -5,6 +5,7 @@ import hmac
 import json
 import secrets
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -18,10 +19,13 @@ from core.calendar import market_now
 from core.display import category_path
 from core.env import password_iterations
 from core.paths import default_db_path
+from data.storage.schema import tables_for_profile
 
 _logger = get_logger(__name__)
 
 _db_instance: Database | None = None
+_CANONICAL_SCHEMA_OBJECTS: tuple[dict, ...] | None = None
+_CANONICAL_SCHEMA_LOCK = threading.Lock()
 
 # 密码哈希格式：pbkdf2_sha256$迭代次数$盐(hex)$摘要(hex)。
 # 2026-08 之前库存的是明文，由 _migrate_schema 一次性改写为哈希。
@@ -126,8 +130,10 @@ _ENGINE_UNFILLED_STATEMENTS = (
     intent_snapshot_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT DEFAULT (datetime('now','localtime'))
 )""",
-    "CREATE INDEX IF NOT EXISTS idx_engine_unfilled_run"
-    " ON engine_unfilled(run_id, id)",
+    (
+        "CREATE INDEX IF NOT EXISTS idx_engine_unfilled_run"
+        " ON engine_unfilled(run_id, id)"
+    ),
     "DROP TRIGGER IF EXISTS trg_engine_unfilled_no_delete",
     """CREATE TRIGGER trg_engine_unfilled_no_delete
 BEFORE DELETE ON engine_unfilled
@@ -440,6 +446,87 @@ CREATE TABLE IF NOT EXISTS research_verdicts (
 );
 CREATE INDEX IF NOT EXISTS idx_research_verdicts_experiment ON research_verdicts(experiment_id, id);
 
+CREATE TABLE IF NOT EXISTS research_charters (
+    id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL REFERENCES research_topics(id),
+    version INTEGER NOT NULL,
+    claim_scope TEXT NOT NULL CHECK(claim_scope IN ('local','bounded','general')),
+    objective_json TEXT NOT NULL,
+    axes_json TEXT NOT NULL,
+    budget_json TEXT NOT NULL,
+    stop_rules_json TEXT NOT NULL,
+    created_by TEXT NOT NULL REFERENCES research_sessions(session_id),
+    created_at TEXT DEFAULT (datetime('now','localtime')),
+    supersedes TEXT,
+    approval_json TEXT NOT NULL DEFAULT '{}',
+    UNIQUE(topic_id, version)
+);
+CREATE TABLE IF NOT EXISTS research_batch_protocols (
+    id TEXT PRIMARY KEY,
+    charter_id TEXT NOT NULL REFERENCES research_charters(id),
+    version INTEGER NOT NULL,
+    planned_trials INTEGER NOT NULL,
+    created_by TEXT NOT NULL REFERENCES research_sessions(session_id),
+    created_at TEXT DEFAULT (datetime('now','localtime')),
+    supersedes TEXT,
+    trigger_experiment_ids_json TEXT NOT NULL DEFAULT '[]',
+    UNIQUE(charter_id, version)
+);
+CREATE TABLE IF NOT EXISTS research_protocol_cells (
+    id TEXT PRIMARY KEY,
+    protocol_id TEXT NOT NULL REFERENCES research_batch_protocols(id),
+    family_key TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('anchor','horizontal','vertical','challenge','confirm','holdout','smoke')),
+    evaluation_module TEXT NOT NULL,
+    hypothesis TEXT NOT NULL,
+    dimensions_json TEXT NOT NULL DEFAULT '{}',
+    planned_spec_json TEXT NOT NULL,
+    required INTEGER NOT NULL DEFAULT 0,
+    condition_text TEXT NOT NULL DEFAULT '',
+    expected_information TEXT NOT NULL,
+    skip_reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_research_protocol_cells_protocol ON research_protocol_cells(protocol_id, id);
+CREATE TABLE IF NOT EXISTS research_experiment_protocol_links (
+    experiment_id TEXT PRIMARY KEY REFERENCES research_experiments(id),
+    protocol_cell_id TEXT NOT NULL REFERENCES research_protocol_cells(id),
+    family_key TEXT NOT NULL,
+    role TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_research_experiment_protocol_links_cell ON research_experiment_protocol_links(protocol_cell_id, experiment_id);
+CREATE TABLE IF NOT EXISTS research_reviews (
+    id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL REFERENCES research_topics(id),
+    protocol_id TEXT NOT NULL REFERENCES research_batch_protocols(id),
+    input_experiment_ids_json TEXT NOT NULL,
+    reviewer_session TEXT NOT NULL REFERENCES research_sessions(session_id),
+    reviewer_model TEXT NOT NULL DEFAULT '',
+    skill_git_hash TEXT NOT NULL DEFAULT '',
+    assessment_json TEXT NOT NULL,
+    next_action_json TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_research_reviews_topic ON research_reviews(topic_id, id);
+
+CREATE TABLE IF NOT EXISTS research_legacy_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic_id TEXT REFERENCES research_topics(id),
+    experiment_id TEXT REFERENCES research_experiments(id),
+    strategy_version_id TEXT REFERENCES portfolio_strategy_versions(id),
+    legacy_topic_id TEXT,
+    legacy_experiment_id TEXT,
+    archive_json TEXT NOT NULL DEFAULT '{}',
+    replay_reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now','localtime')),
+    CHECK(topic_id IS NOT NULL OR experiment_id IS NOT NULL OR strategy_version_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_research_legacy_topic
+    ON research_legacy_links(topic_id, legacy_topic_id);
+CREATE INDEX IF NOT EXISTS idx_research_legacy_experiment
+    ON research_legacy_links(experiment_id, legacy_experiment_id);
+
 CREATE TABLE IF NOT EXISTS holdout_tokens (
     id TEXT PRIMARY KEY,
     granted_by TEXT NOT NULL,             -- human session id
@@ -576,6 +663,45 @@ WHEN OLD.id <> NEW.id
   OR OLD.created_at <> NEW.created_at
 BEGIN SELECT RAISE(ABORT, 'portfolio_strategies content is append-only'); END;
 
+-- exploration control objects: immutable once frozen / recorded
+CREATE TRIGGER IF NOT EXISTS trg_research_charters_no_delete
+BEFORE DELETE ON research_charters
+BEGIN SELECT RAISE(ABORT, 'research_charters is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_research_charters_no_update
+BEFORE UPDATE ON research_charters
+BEGIN SELECT RAISE(ABORT, 'research_charters is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_research_batch_protocols_no_delete
+BEFORE DELETE ON research_batch_protocols
+BEGIN SELECT RAISE(ABORT, 'research_batch_protocols is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_research_batch_protocols_no_update
+BEFORE UPDATE ON research_batch_protocols
+BEGIN SELECT RAISE(ABORT, 'research_batch_protocols is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_research_protocol_cells_no_delete
+BEFORE DELETE ON research_protocol_cells
+BEGIN SELECT RAISE(ABORT, 'research_protocol_cells is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_research_protocol_cells_no_update
+BEFORE UPDATE ON research_protocol_cells
+BEGIN SELECT RAISE(ABORT, 'research_protocol_cells is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_research_experiment_protocol_links_no_delete
+BEFORE DELETE ON research_experiment_protocol_links
+BEGIN SELECT RAISE(ABORT, 'research_experiment_protocol_links is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_research_experiment_protocol_links_no_update
+BEFORE UPDATE ON research_experiment_protocol_links
+BEGIN SELECT RAISE(ABORT, 'research_experiment_protocol_links is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_research_reviews_no_delete
+BEFORE DELETE ON research_reviews
+BEGIN SELECT RAISE(ABORT, 'research_reviews is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_research_reviews_no_update
+BEFORE UPDATE ON research_reviews
+BEGIN SELECT RAISE(ABORT, 'research_reviews is append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_research_legacy_links_no_delete
+BEFORE DELETE ON research_legacy_links
+BEGIN SELECT RAISE(ABORT, 'research_legacy_links is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_research_legacy_links_no_update
+BEFORE UPDATE ON research_legacy_links
+BEGIN SELECT RAISE(ABORT, 'research_legacy_links is append-only'); END;
+
 -- holdout tokens：可改 = consumed_at
 CREATE TRIGGER IF NOT EXISTS trg_holdout_tokens_no_delete
 BEFORE DELETE ON holdout_tokens
@@ -614,33 +740,66 @@ _RESEARCH_STACK_DDL = _RESEARCH_STACK_DDL.replace("__ENGINE_UNFILLED_DDL__", _EN
 
 
 class Database:
-    def __init__(self, db_path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        *,
+        schema_profile: str = "legacy",
+        readonly: bool = False,
+        immutable: bool = False,
+    ) -> None:
         db_path = db_path if db_path is not None else default_db_path()
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.schema_profile = str(schema_profile)
+        self.readonly = bool(readonly)
+        self.immutable = bool(immutable)
+        self._owned_tables = tables_for_profile(self.schema_profile)
+        if self.immutable and not self.readonly:
+            raise ValueError("immutable=True requires readonly=True")
+        if not self.readonly:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        elif not self.db_path.exists():
+            raise FileNotFoundError(f"read-only database does not exist: {self.db_path}")
+        if self.immutable:
+            sidecars = [Path(str(self.db_path) + suffix) for suffix in ("-wal", "-shm")]
+            if any(path.exists() for path in sidecars):
+                raise ValueError(
+                    "immutable snapshots must not have WAL/SHM side files; "
+                    "use mode=ro for a live WAL database or create a frozen snapshot"
+                )
         # In-process cache for list_market_symbols(): the DISTINCT query scans
         # a ~1M-row table and costs seconds on a cold page cache (notably on
         # WSL2, which reclaims cached pages aggressively). Invalidated by any
         # market-data write below. Note: writes from OTHER processes do not
         # invalidate this cache; all in-app writers go through these methods.
         self._market_symbols_cache: dict[str, list[str]] = {}
-        self._init_tables()
-        self._migrate_schema()
+        if not self.readonly:
+            self._init_tables()
+            self._migrate_schema()
 
     @contextmanager
     def _connect(self):
         # timeout=30 即 busy_timeout：批量回测长事务 + 调度器三类任务并发
         # 命中同一 WAL 库时，默认 5s 可能不够（P2-16/P2-23）。
-        conn = sqlite3.connect(self.db_path, timeout=30)
+        if self.readonly:
+            uri = self.db_path.resolve().as_uri() + "?mode=ro"
+            if self.immutable:
+                uri += "&immutable=1"
+            conn = sqlite3.connect(uri, uri=True, timeout=30)
+        else:
+            conn = sqlite3.connect(self.db_path, timeout=30)
         conn.row_factory = sqlite3.Row
-        # WAL: readers are not blocked during indicator cache rebuilds.
-        conn.execute("PRAGMA journal_mode=WAL")
-        # 外键实际生效（manual_trades.user_id / sessions.user_id），删用户
-        # 不再留孤儿行；生产库已实测零孤儿（P2-23）。
+        if self.readonly:
+            # 实时 WAL 只能 mode=ro；immutable 仅用于 VACUUM INTO 的独立快照。
+            conn.execute("PRAGMA query_only=ON")
+        else:
+            # WAL: readers are not blocked during indicator cache rebuilds.
+            conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
         try:
             yield conn
-            conn.commit()
+            if not self.readonly:
+                conn.commit()
         finally:
             conn.close()
 
@@ -661,6 +820,8 @@ class Database:
         行为不变），而不是 CWD 相对的固定路径——否则从项目根目录跑的测试会把
         临时库的快照写进生产备份目录，并触发 keep 修剪挤掉真实备份。
         """
+        if self.readonly:
+            raise RuntimeError("read-only database handles cannot create backups")
         target_dir = Path(backup_dir) if backup_dir is not None else self.db_path.parent / "backups"
         target_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -681,6 +842,9 @@ class Database:
         return dest
 
     def _init_tables(self) -> None:
+        if self._owned_tables is not None:
+            self._init_profile_tables()
+            return
         with self._connect() as conn:
             conn.executescript(
                 "BEGIN IMMEDIATE;\n" + """
@@ -1142,6 +1306,75 @@ class Database:
             # 全部生效要么整体回滚，且 BEGIN IMMEDIATE 让第二个进程排队等待。
             conn.executescript("BEGIN IMMEDIATE;\n" + _RESEARCH_STACK_DDL + "\nCOMMIT;")
 
+    @classmethod
+    def _canonical_schema_objects(cls) -> tuple[dict, ...]:
+        """在同一内存连接运行 canonical legacy schema，并做进程级缓存。"""
+        global _CANONICAL_SCHEMA_OBJECTS
+        with _CANONICAL_SCHEMA_LOCK:
+            if _CANONICAL_SCHEMA_OBJECTS is not None:
+                return _CANONICAL_SCHEMA_OBJECTS
+            connection = sqlite3.connect(":memory:")
+            connection.row_factory = sqlite3.Row
+
+            class _MemoryDatabase(Database):
+                def __init__(self):
+                    self.db_path = Path(":memory:")
+                    self.schema_profile = "legacy"
+                    self.readonly = False
+                    self.immutable = False
+                    self._owned_tables = None
+                    self._market_symbols_cache = {}
+
+                @contextmanager
+                def _connect(self):
+                    connection.execute("PRAGMA foreign_keys=ON")
+                    yield connection
+                    connection.commit()
+
+            try:
+                template = _MemoryDatabase()
+                template._init_tables()
+                template._migrate_schema()
+                rows = connection.execute(
+                    "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                    "WHERE sql IS NOT NULL ORDER BY rowid"
+                ).fetchall()
+                _CANONICAL_SCHEMA_OBJECTS = tuple(dict(row) for row in rows)
+            finally:
+                connection.close()
+            return _CANONICAL_SCHEMA_OBJECTS
+
+    def _init_profile_tables(self) -> None:
+        """从内存 canonical legacy schema 派生 Profile，不维护第二份 DDL。"""
+        objects = self._canonical_schema_objects()
+        selected = []
+        for order, row in enumerate(objects):
+            if row["type"] == "table" and row["name"] in self._owned_tables:
+                selected.append((0, order, row))
+            elif row["type"] in ("index", "trigger") and row["tbl_name"] in self._owned_tables:
+                selected.append((1, order, row))
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for _group, _order, row in sorted(selected, key=lambda item: item[:2]):
+                sql = str(row["sql"]).strip()
+                prefix = sql[:100].upper()
+                if "IF NOT EXISTS" not in prefix:
+                    if sql.startswith("CREATE UNIQUE INDEX"):
+                        sql = sql.replace(
+                            "CREATE UNIQUE INDEX", "CREATE UNIQUE INDEX IF NOT EXISTS", 1
+                        )
+                    else:
+                        for kind in ("TABLE", "INDEX", "TRIGGER"):
+                            marker = f"CREATE {kind}"
+                            if sql.startswith(marker):
+                                sql = sql.replace(marker, marker + " IF NOT EXISTS", 1)
+                                break
+                conn.execute(sql)
+
+    def _owns_table(self, table: str) -> bool:
+        return self._owned_tables is None or table in self._owned_tables
+
     # ------------------------------------------------------------------
     # schema migration
     # ------------------------------------------------------------------
@@ -1218,30 +1451,37 @@ class Database:
             "batch_backtest_runs": batch_run_columns,
             "research_experiments": research_experiment_columns,
         }
+        if self._owned_tables is not None:
+            targets = {
+                table: columns for table, columns in targets.items()
+                if self._owns_table(table)
+            }
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")   # R24B-F2：整段迁移原子化 + 拿写锁
             # N1（2026-08-25）：删除与 PRIMARY KEY (symbol,time) 完全同列的
             # 冗余索引——rowid 表上 PK 已自动建同列索引，这三个白白放大
             # 百万行表的每次写入。
-            for redundant_index in (
-                "idx_market_data_raw_symbol_time",
-                "idx_market_data_qfq_symbol_time",
-                "idx_ex_factors_symbol_time",
-                # engine 子表上两个与 UNIQUE 约束
-                # 完全同列的冗余索引——持仓快照是引擎最大子表（满仓 800 标的
-                # ×1250 日 ≈ 百万行），白放大每次写入。
-                "idx_engine_positions_run",
-                "idx_engine_daily_nav_run",
+            for owner, redundant_index in (
+                ("market_data_raw", "idx_market_data_raw_symbol_time"),
+                ("market_data_qfq", "idx_market_data_qfq_symbol_time"),
+                ("ex_factors", "idx_ex_factors_symbol_time"),
+                # engine 子表上两个与 UNIQUE 约束完全同列的冗余索引。
+                ("engine_positions", "idx_engine_positions_run"),
+                ("engine_daily_nav", "idx_engine_daily_nav_run"),
             ):
-                conn.execute(f"DROP INDEX IF EXISTS {redundant_index}")
+                if self._owns_table(owner):
+                    conn.execute(f"DROP INDEX IF EXISTS {redundant_index}")
             # portfolio_live_lists 的 user 维度（R14B-F2）：旧定义的
             # UNIQUE(list_date, strategy_version_id) 无用户维度——两用户同策略同日
             # 会互相覆盖，且任何登录用户都能从台账页读到操作者的实盘计划。
             # SQLite 不能改约束，故"新建→搬运→替换"（表为 0 行时是空操作）。
-            live_row = conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type='table'"
-                " AND name='portfolio_live_lists'"
-            ).fetchone()
+            live_row = (
+                conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table'"
+                    " AND name='portfolio_live_lists'"
+                ).fetchone()
+                if self._owns_table("portfolio_live_lists") else None
+            )
             if live_row is not None and "user_id" not in (live_row["sql"] or ""):
                 _logger.warning(
                     "migrating portfolio_live_lists to per-user schema (rebuild)"
@@ -1269,10 +1509,13 @@ class Database:
             # 触发器与索引由 _ENGINE_UNFILLED_STATEMENTS 重建（单语句
             # conn.execute，不走 executescript——它在显式事务上有隐式提交
             # 语义，会破坏本段迁移的原子性）。表为 0 行时同样是空操作。
-            unfilled_row = conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type='table'"
-                " AND name='engine_unfilled'"
-            ).fetchone()
+            unfilled_row = (
+                conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table'"
+                    " AND name='engine_unfilled'"
+                ).fetchone()
+                if self._owns_table("engine_unfilled") else None
+            )
             if unfilled_row is not None and "below_min_order" not in (
                 unfilled_row["sql"] or ""
             ):
@@ -1313,27 +1556,31 @@ class Database:
             # 再撞号会当场报错，而不是继续污染试验计数。
             # 存量库若已撞号（本改动前的并发写入产物），**不阻断启动**，把冲突
             # 行列出来交人工处置（append-only 下平台自己也删不掉）。
-            try:
-                conn.execute(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS ux_research_experiments_line_attempt"
-                    " ON research_experiments(subject_key, attempt_index)"
-                    " WHERE is_reproduction = 0 AND status <> 'rejected_intake'"
-                )
-            except sqlite3.IntegrityError:
-                conflicts = conn.execute(
-                    """SELECT subject_key, attempt_index, GROUP_CONCAT(id) AS ids
-                       FROM research_experiments
-                       WHERE is_reproduction = 0 AND status <> 'rejected_intake'
-                       GROUP BY subject_key, attempt_index HAVING COUNT(*) > 1"""
-                ).fetchall()
-                _logger.error(
-                    "研究线内 attempt_index 撞号（无法建立唯一索引；该列 append-only，"
-                    "需人工处置）：%s", [tuple(r) for r in conflicts],
-                )
+            if self._owns_table("research_experiments"):
+                try:
+                    conn.execute(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS ux_research_experiments_line_attempt"
+                        " ON research_experiments(subject_key, attempt_index)"
+                        " WHERE is_reproduction = 0 AND status <> 'rejected_intake'"
+                    )
+                except sqlite3.IntegrityError:
+                    conflicts = conn.execute(
+                        """SELECT subject_key, attempt_index, GROUP_CONCAT(id) AS ids
+                           FROM research_experiments
+                           WHERE is_reproduction = 0 AND status <> 'rejected_intake'
+                           GROUP BY subject_key, attempt_index HAVING COUNT(*) > 1"""
+                    ).fetchall()
+                    _logger.error(
+                        "研究线内 attempt_index 撞号（无法建立唯一索引；该列 append-only，"
+                        "需人工处置）：%s", [tuple(r) for r in conflicts],
+                    )
 
             # 2026-08 登录墙改造：users 表由明文密码迁移为 pbkdf2 哈希。
             # 旧库明文就在库里，直接读出重哈希即可，幂等（已哈希的行跳过）。
-            rows = conn.execute("SELECT id, password FROM users").fetchall()
+            rows = (
+                conn.execute("SELECT id, password FROM users").fetchall()
+                if self._owns_table("users") else []
+            )
             for row in rows:
                 stored = str(row["password"])
                 if stored.startswith(f"{_PASSWORD_ALGO}$"):
@@ -1995,7 +2242,9 @@ class Database:
     # (period, price_mode) → 表名。周期值经 core.bars.normalize_period
     # 规范化，故 'weekly'/'w'/'1w' 均落到同一张表；分钟线（'1m'）不在周期
     # 表内，误传即 ValueError，不会静默写成月K。
-    _PERIOD_TABLE_SUFFIXES = {"1d": "", "1w": "_weekly", "1M": "_monthly"}
+    _PERIOD_TABLE_SUFFIXES: ClassVar[dict[str, str]] = {
+        "1d": "", "1w": "_weekly", "1M": "_monthly",
+    }
 
     @staticmethod
     def _market_table(price_mode: str = "qfq", period: str = "1d") -> str:
@@ -3435,7 +3684,9 @@ class Database:
         return {r["symbol"]: int(r["n"]) for r in rows}
 
 
-def init_db(db_path: str | Path | None = None) -> Database:
+def init_db(
+    db_path: str | Path | None = None, *, schema_profile: str = "legacy"
+) -> Database:
     """进程级单例初始化。
 
     默认路径走 ``core.paths.default_db_path()``（项目根锚定 + 支持
@@ -3446,7 +3697,10 @@ def init_db(db_path: str | Path | None = None) -> Database:
     另一个库。
     """
     global _db_instance
-    _db_instance = Database(db_path if db_path is not None else default_db_path())
+    _db_instance = Database(
+        db_path if db_path is not None else default_db_path(),
+        schema_profile=schema_profile,
+    )
     return _db_instance
 
 

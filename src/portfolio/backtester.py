@@ -182,6 +182,7 @@ def heat_cap_ex_post_warning(nav_rows: list[dict], cap: float) -> str | None:
 def run_backtest(
     db,
     *,
+    market_db=None,
     config: StrategyConfig,
     registry,
     start: date,
@@ -204,8 +205,9 @@ def run_backtest(
     """
     from portfolio import slots  # noqa: F401  确保内置模块已注册
 
+    market_db = db if market_db is None else market_db
     run_id = run_id or new_run_id()
-    gateway = Gateway(db)
+    gateway = Gateway(market_db, audit_db=db)
 
     load_start = (pd.Timestamp(start) - pd.Timedelta(days=LOOKBACK_PAD_DAYS)).date()
     as_of = datetime.combine(end, time(15, 0))

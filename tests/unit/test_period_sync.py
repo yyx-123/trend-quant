@@ -160,6 +160,14 @@ class _FakeProvider:
         pass
 
 
+def _freeze_period_clock(monkeypatch) -> None:
+    from core import bars
+
+    now = datetime(2026, 9, 13, 12, 0).astimezone()
+    monkeypatch.setattr(data_service, "market_now", lambda: now)
+    monkeypatch.setattr(bars, "market_now", lambda: now)
+
+
 def _make_service(monkeypatch, provider: _FakeProvider, test_db) -> data_service.DataService:
     import data.storage.db as db_module
 
@@ -268,7 +276,7 @@ class TestUpdatePoolPeriods:
         stored = test_db.load_market_data("BBB.SS", period="1M")
         assert [str(day)[:10] for day in stored["time"]] == ["2026-07-31", "2026-08-31", "2026-09-11"]
 
-    def test_future_dated_bar_is_dropped(self, test_db) -> None:
+    def test_future_dated_bar_is_dropped(self, monkeypatch, test_db) -> None:
         """未来日期的 bar 仍要丢（脏数据/时区错位的兜底）。
 
         抓取窗口本身到不了未来（end_date 上限=今天），所以这条过滤是纵深防御：
@@ -276,6 +284,7 @@ class TestUpdatePoolPeriods:
         """
         from data.service import DataService
 
+        _freeze_period_clock(monkeypatch)
         frame = _weekly_frame([("2026-07-31", 1.0), ("2026-09-30", 9.0)])
         kept, dropped = DataService._prepare_period_frame(frame, "1M")
         assert dropped == 1
@@ -287,6 +296,7 @@ class TestUpdatePoolPeriods:
         抓取窗口从本周期开头起（而不是「末根之后的下一个周期」——那会跳过
         当期 bar，信号就永远停在旧值上）。
         """
+        _freeze_period_clock(monkeypatch)
         frames = {
             ("1M", "none", "PROV.SS"): _weekly_frame([("2026-08-31", 2.0), ("2026-09-11", 3.0)]),
             ("1M", "qfq", "PROV.SS"): _weekly_frame([("2026-08-31", 2.0), ("2026-09-11", 3.0)]),

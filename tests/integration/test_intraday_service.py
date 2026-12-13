@@ -9,13 +9,14 @@ This module was the blind spot — 0 % tested before, now covered.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from core.calendar import market_now
 from data.intraday_service import (
     _ma5,
     _number,
@@ -31,7 +32,7 @@ from data.intraday_service import (
 def _make_hist(n_days: int = 90) -> pd.DataFrame:
     """Generate synthetic daily OHLCV data."""
     rng = np.random.default_rng(42)
-    base = date(2025, 8, 1)
+    base = market_now().date() - pd.Timedelta(days=n_days - 1)
     records = []
     price = 10.0
     for i in range(n_days):
@@ -527,7 +528,7 @@ class TestBuildIntradayDashboard:
         from data.intraday_service import build_intraday_dashboard
 
         # 只给 A.SS 建滚动行：B/C 无数据 → 周/月维度回落空 bundle（形状仍在）。
-        dates = pd.date_range("2025-08-01", periods=60, freq="B")
+        dates = pd.date_range(end=market_now().date(), periods=60, freq="B")
         db.save_rolling_trend_many(
             [
                 (

@@ -269,55 +269,47 @@ def test_dsr_rejects_nonpositive_trials_and_moments_guard():
 # --------------------------------------------------------------------------
 
 
-def test_mcp_tools_do_not_accept_caller_tokens(market, registry, monkeypatch):
-    """R23B-F1：MCP 工具签名不得含 token 参数（4 位顺序号 = AI 可猜的自授权凭证）。"""
-    import inspect
 
-    from trend_mcp import research_tools as rt
 
-    tools: dict = {}
-
-    class FakeMCP:
-        def tool(self):
-            def deco(fn):
-                tools[fn.__name__] = fn
-                return fn
-            return deco
-
-    rt.register_research_tools(FakeMCP())
-    for name in ("research_propose_experiment", "research_rerun_experiment",
-                 "research_run_experiment"):
-        params = set(inspect.signature(tools[name]).parameters)
-        assert not {p for p in params if "token" in p}, f"{name} 不得暴露 token 参数：{params}"
-
-    # 匿名消费全局 token 必须被拒（这正是 AI 自授权路径）
+def test_holdout_token_requires_named_real_experiment(market, registry):
+    """全局 token 不得匿名消费；具名真实实验可用，编造 id 必须拒绝。"""
     from research.errors import HoldoutError
     from research.holdout import check_window, grant_token, set_enforced
 
     env = _env(market, registry)
     set_enforced(market, True)
     try:
-        token = grant_token(market, session_id=env["session"]["session_id"],
-                            purpose="全局 token：不得匿名消费")
+        token = grant_token(
+            market, session_id=env["session"]["session_id"],
+            purpose="全局 token：不得匿名消费",
+        )
         with pytest.raises(HoldoutError, match="explicit experiment_id"):
-            check_window(market, start="2025-01-01", end="2025-06-01", token_id=token["id"])
-        # 具名**真实**实验（人走 CLI 的路径）仍可用；编造的 id 必须被拒
-        spec = {"base": env["versions"]["base-v1"],
-                "diff": [{"slot": "position_risk", "from": "hard_stop@1", "to": "hard_stop@1",
-                          "params": {"atr_mul": 2.0}}],
-                "window": ["2022-06-01", "2023-06-01"]}
+            check_window(
+                market, start="2025-01-01", end="2025-06-01", token_id=token["id"]
+            )
+        spec = {
+            "base": env["versions"]["base-v1"],
+            "diff": [{"slot": "position_risk", "from": "hard_stop@1",
+                      "to": "hard_stop@1", "params": {"atr_mul": 2.0}}],
+            "window": ["2022-01-01", "2023-01-01"],
+        }
         named = experiments.propose_experiment(
             market, session_id=env["session"]["session_id"], title="具名放行",
             topic_id=env["topic"]["id"], evaluation_module="portfolio_backtest@1",
             spec=spec, hypothesis="具名实验才可消费 token", registry=registry,
         )
-        assert check_window(market, start="2025-01-01", end="2025-06-01",
-                            experiment_id=named["id"], token_id=token["id"]) is True
+        assert check_window(
+            market, start="2025-01-01", end="2025-06-01",
+            experiment_id=named["id"], token_id=token["id"],
+        ) is True
+        invented = grant_token(
+            market, session_id=env["session"]["session_id"], purpose="编造 id 不得消费"
+        )
         with pytest.raises(HoldoutError, match="unknown experiment"):
-            check_window(market, start="2025-01-01", end="2025-06-01",
-                         experiment_id="E-invented", token_id=grant_token(
-                             market, session_id=env["session"]["session_id"],
-                             purpose="编造 id 不得消费")["id"])
+            check_window(
+                market, start="2025-01-01", end="2025-06-01",
+                experiment_id="E-invented", token_id=invented["id"],
+            )
     finally:
         set_enforced(market, False)
 
@@ -376,29 +368,10 @@ def test_reproduction_lineage_auto_backfill_spans_multiple_levels(market, regist
 # --------------------------------------------------------------------------
 
 
-def test_worker_dispatch_envelope_is_explicit():
-    """R23B-F2：worker（app 生产路径）分支也必须表达"未完成"，而不是让调用方猜。"""
+def test_run_result_envelope_is_explicit():
+    """所有 CLI/Worker 调用方共享明确的成功与工程失败信封。"""
     from research.pipeline import run_result_envelope
 
-    class FakeWorker:
-        def submit(self, experiment_id):
-            return True
-
-    class FakeService:
-        worker = FakeWorker()
-
-        def get_experiment(self, experiment_id):
-            return {"status": "queued"}
-
-    from trend_mcp.research_tools import _run_or_queue
-
-    out = _run_or_queue(FakeService(), "E0001")
-    assert out["mode"] == "queued"
-    assert out["run_status"] == "queued", out
-    assert out["verdict"] is None and out["error"] is None
-    assert out["experiment_status"] == "queued"
-    assert out.get("poll"), "必须告诉调用方去哪里取结果"
-    # 同步分支的信封形态不变
     assert run_result_envelope({"suggested_verdict": "confirmed"})["run_status"] == "ran"
     assert run_result_envelope({"status": "failed", "error": "x"})["run_status"] == "failed"
 

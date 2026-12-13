@@ -302,6 +302,7 @@ def _trades_from_fills(fills: list[dict]) -> list[dict]:
 def build_report(
     db,
     *,
+    market_db=None,
     run_id: str,
     nav_rows: list[dict],
     fills: list[dict],
@@ -369,7 +370,9 @@ def build_report(
         "heat_series": [{"date": r["date"], "heat": r.get("heat")} for r in nav_rows],
         "exposure_series": [{"date": r["date"], "exposure": r.get("exposure")} for r in nav_rows],
         "slot_utilization": _slot_utilization(positions_snapshots or [], slot_limit, nav_rows),
-        "concentration_series": _concentration_series(db, positions_snapshots or []),
+        "concentration_series": _concentration_series(
+            db if market_db is None else market_db, positions_snapshots or []
+        ),
         # round trips：优先回测器的富化版（R 倍数/MAE/MFE）；缺省由 fills 配对。
         # R24B-F5：引擎富化版只有**毛额** `pnl`（= qty×(exit−entry)）且无费字段，
         # 与 summary 的净额口径并存会让同一载荷自相矛盾（实测最小例：round_trips

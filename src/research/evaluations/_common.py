@@ -77,13 +77,14 @@ def load_eval_panel(
     experiment_id: str,
     min_amount20: float | None = None,
     warnings_out: list | None = None,
+    audit_db=None,
 ):
     """经 L1.5 取评估面板（caller_layer=research，血缘挂在实验 id 上）。
 
     min_amount20 非空时按"窗口前 20 个交易日均值"过滤流动性（评估口径的
     liquidity_default；时点动态池是数据线二期的事）。
     """
-    gateway = Gateway(db)
+    gateway = Gateway(db, audit_db=audit_db)
     as_of = datetime.combine(pd.Timestamp(end).date(), time(15, 0))
     # 垫片 320 自然日（A 股节假日密集段 300 自然日仅 194~205 交易日，
     # 8/12 抽样窗口起点不足 SMA200 预热——320 保证全部抽样起点 ≥ 200 交易日；

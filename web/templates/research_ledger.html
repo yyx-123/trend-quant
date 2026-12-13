@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "research_base.html" %}
 {% block content %}
 <section class="page">
   <h2>投研台账 <small style="font-weight:normal;color:#888">全员只读的经验资产：失败与成功同等入表</small></h2>
@@ -13,7 +13,7 @@
     <tbody>
       {% for t in topics %}
       <tr>
-        <td>{{ t.id }} {{ t.title }}</td>
+        <td><a href="/research-ledger/topics/{{ t.id }}/coverage">{{ t.id }}</a> {{ t.title }}</td>
         <td>{{ t.question }}</td>
         <td>{{ t.status }}</td>
         <td>{{ t.conclusion_grade or "" }}</td>
@@ -36,6 +36,11 @@
         {% endif %}{% endfor %}
       </select>
       <input name="conclusion" placeholder="结论（必填）" required style="width:24em">
+      <select name="claim_scope">
+        <option value="">（旧课题默认；计划课题必选）</option>
+        <option value="local">local（仅当前明确语境）</option>
+        <option value="bounded">bounded（明确边界内）</option>
+      </select>
       <select name="grade">
         <option value="">（平台建议）</option>
         <option value="supported">supported</option>
@@ -86,22 +91,5 @@
     {% for e in stale %}<li>{{ e.id }}（{{ e.owner_session }}，{{ e.started_at }}）：{{ e.title }}</li>{% endfor %}
   </ul>
   {% endif %}
-
-  <h3>实盘清单（每日 14:00 运行器产出）</h3>
-  <table class="data-table">
-    <thead><tr><th>日期</th><th>策略版本</th><th>应买</th><th>应卖</th><th>对账</th><th>清单</th></tr></thead>
-    <tbody>
-      {% for l in live_lists %}
-      <tr>
-        <td>{{ l.list_date }}</td>
-        <td>{{ l.strategy_version_id }}</td>
-        <td>{{ l.buys_count }}</td>
-        <td>{{ l.sells_count }}</td>
-        <td>{{ "已对账" if l.reconciled_at else "待对账" }}</td>
-        <td><details><summary>展开</summary><pre>{{ l.target_json_pretty }}</pre></details></td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
 </section>
 {% endblock %}

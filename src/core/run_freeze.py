@@ -1,15 +1,8 @@
-"""运行期数据冻结（详设 §3.1，决策 A3）。
+"""运行期数据冻结：进程内计数 + 跨进程每 run 哨兵。
 
-回测运行期间冻结数据写入——调度器在 run 执行期间顺延日更/指标重建等
-写任务（run 优先、日更等待），防止 qfq 原位重写导致一次 run 读到两版
-数据、血缘失真。冻结判据为**计数型**：只要并发池中存在任意活跃回测 run
-即冻结写任务，全部 run 结束后解冻。
-
-进程边界（已记入开发日志 §1 决策 4）：本计数器是进程内实现，app 进程内
-的调度器与 research worker 共享；独立 CLI 进程发起的 run 与 app 调度器
-不共享计数（一期可接受——研究 run 统一经 research worker 发起）。
-实盘运行器不冻结（它的职责就是用最新数据，14:00 执行与 16:30 日更
-天然不冲突）。
+回测期间顺延行情/指标写任务。实时 WAL 研究输入需要跨进程协议；不可变
+快照不冻结主库。旧式单文件路径保留兼容，新默认使用锁目录，避免并发 run
+互相覆盖或删除哨兵。
 """
 
 from __future__ import annotations
@@ -17,7 +10,9 @@ from __future__ import annotations
 import os
 import threading
 import time
+import uuid
 from contextlib import contextmanager
+from pathlib import Path
 
 _lock = threading.Lock()
 _active_backtest_runs = 0
@@ -47,7 +42,7 @@ def active_count() -> int:
 
 @contextmanager
 def frozen_writes():
-    """回测 run 的上下文管理器：进入冻结、退出解冻（异常也解冻）。"""
+    """进入进程内冻结，异常退出也恢复计数。"""
     acquire()
     try:
         yield
@@ -55,23 +50,14 @@ def frozen_writes():
         release()
 
 
-# ----------------------------------------------------------------------
-# 跨进程哨兵（R13A-F2）：进程内计数器对**独立 CLI 进程**发起的批次不可见，
-# 于是 app 进程的 16:30 日更不会被顺延——批次（37~44 分钟、逐格惰性读行情）
-# 跨 16:30 时仍会读到两版 qfq。这里用一个文件哨兵补上进程间可见性：
-# `is_frozen()` 同时看计数器与未见期的哨兵文件；超过 _STALE_SECONDS 的文件
-# 视为崩溃残留（批次最长 44 分钟，6 小时足够宽松），不会造成永久冻结。
-# ----------------------------------------------------------------------
-from pathlib import Path
-
 _STALE_SECONDS = 6 * 3600
+_HEARTBEAT_SECONDS = 60.0
 _FREEZE_FILE_ENV = "TREND_QUANT_FREEZE_FILE"
+_FREEZE_DIR_ENV = "TREND_QUANT_FREEZE_DIR"
 
 
 def freeze_file_path():
-    """哨兵文件路径（测试可用 TREND_QUANT_FREEZE_FILE 注入）。"""
-    from pathlib import Path
-
+    """旧式单文件路径（测试和既有调用方仍可显式使用）。"""
     override = os.environ.get(_FREEZE_FILE_ENV)
     if override:
         return Path(override)
@@ -80,39 +66,92 @@ def freeze_file_path():
     return data_dir() / "run_freeze.lock"
 
 
-def cross_process_frozen(path=None):
-    """跨进程冻结上下文：写哨兵文件，退出时删除（异常也删）。"""
-    from contextlib import contextmanager as _cm
+def freeze_dir_path():
+    override = os.environ.get(_FREEZE_DIR_ENV)
+    if override:
+        return Path(override)
+    from core.paths import data_dir
 
-    @_cm
-    def _ctx():
-        target = Path(path) if path is not None else freeze_file_path()
+    return data_dir() / "run_freeze"
+
+
+def _default_target() -> Path:
+    # 旧环境变量存在时优先保留单文件语义；否则使用并发安全目录。
+    override = os.environ.get(_FREEZE_FILE_ENV)
+    return Path(override) if override else freeze_dir_path()
+
+
+def _legacy_file_target(target: Path, *, explicit: bool) -> bool:
+    override = os.environ.get(_FREEZE_FILE_ENV)
+    if override and target.resolve() == Path(override).resolve():
+        return True
+    return target.suffix == ".lock" or (
+        explicit and target.exists() and target.is_file()
+    )
+
+
+@contextmanager
+def _legacy_cross_process_frozen(target: Path):
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"{os.getpid()} {time.time():.0f}\n", encoding="utf-8")
+    except OSError:
+        # 历史契约：显式单文件哨兵失败不阻断批次。
+        yield
+        return
+    try:
+        yield
+    finally:
         try:
-            # mkdir 也必须在 try 内：路径被普通文件占用/不可建时**不得**崩批次
-            # （R14A-B1 实证：父路径是文件时抛 FileExistsError，与下面的承诺相反），
-            # 此时降级为纯进程内冻结。
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(
-                f"{os.getpid()} {time.time():.0f}\n", encoding="utf-8"
-            )
+            target.unlink(missing_ok=True)
         except OSError:
-            # 哨兵写不进去（磁盘/权限）不应让批次起不来：降级为进程内冻结
-            yield
-            return
-        try:
-            yield
-        finally:
+            pass
+
+
+@contextmanager
+def _directory_cross_process_frozen(target: Path):
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        if not target.is_dir():
+            raise OSError("freeze target is not a directory")
+        sentinel = target / f"{os.getpid()}-{threading.get_ident()}-{uuid.uuid4().hex}.lock"
+        with sentinel.open("x", encoding="utf-8") as handle:
+            handle.write(f"{os.getpid()} {threading.get_ident()} {time.time():.0f}\n")
+    except OSError as exc:
+        # 新协议不能静默丢失跨进程保护；调用方必须看到失败。
+        raise RuntimeError(f"unable to acquire cross-process freeze directory: {target}") from exc
+
+    stop = threading.Event()
+
+    def heartbeat() -> None:
+        while not stop.wait(_HEARTBEAT_SECONDS):
             try:
-                target.unlink(missing_ok=True)
+                os.utime(sentinel, None)
             except OSError:
-                pass
+                return
 
-    return _ctx()
+    thread = threading.Thread(target=heartbeat, daemon=True, name="research-freeze-heartbeat")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+        try:
+            sentinel.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
-def file_frozen(path=None) -> bool:
-    """哨兵文件是否存在且**未过期**（过期=崩溃残留，按未冻结处理）。"""
-    target = Path(path) if path is not None else freeze_file_path()
+def cross_process_frozen(path=None):
+    """使用跨进程冻结；目录为新协议，既存单文件按旧语义处理。"""
+    target = Path(path) if path is not None else _default_target()
+    if _legacy_file_target(target, explicit=path is not None):
+        return _legacy_cross_process_frozen(target)
+    return _directory_cross_process_frozen(target)
+
+
+def _legacy_file_frozen(target: Path) -> bool:
     try:
         stat = target.stat()
     except OSError:
@@ -120,6 +159,50 @@ def file_frozen(path=None) -> bool:
     return (time.time() - stat.st_mtime) < _STALE_SECONDS
 
 
+def _directory_frozen(target: Path) -> bool:
+    try:
+        sentinels = list(target.glob("*.lock"))
+    except OSError:
+        return False
+    now = time.time()
+    frozen = False
+    for sentinel in sentinels:
+        try:
+            fresh = (now - sentinel.stat().st_mtime) < _STALE_SECONDS
+        except OSError:
+            continue
+        if fresh:
+            frozen = True
+        else:
+            try:
+                sentinel.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return frozen
+
+
+def file_frozen(path=None) -> bool:
+    target = Path(path) if path is not None else _default_target()
+    if _legacy_file_target(target, explicit=path is not None):
+        frozen = _legacy_file_frozen(target)
+    else:
+        frozen = _directory_frozen(target)
+    if path is None and not os.environ.get(_FREEZE_FILE_ENV) and not frozen:
+        # 过渡期仍识别旧的 data/run_freeze.lock，避免遗留进程漏检。
+        frozen = _legacy_file_frozen(freeze_file_path())
+    return frozen
+
+
 def is_frozen_anywhere(path=None) -> bool:
-    """进程内计数或跨进程哨兵任一为真 → 写任务应顺延。"""
     return is_frozen() or file_frozen(path)
+
+
+@contextmanager
+def research_run_frozen(market_db=None):
+    """研究执行统一入口：WAL 跨进程冻结，immutable 快照仅进程内计数。"""
+    if getattr(market_db, "immutable", False):
+        with frozen_writes():
+            yield
+        return
+    with frozen_writes(), cross_process_frozen():
+        yield

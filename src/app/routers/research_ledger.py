@@ -15,7 +15,6 @@ from fastapi.templating import Jinja2Templates
 
 from audit.app_logger import get_logger
 from core.paths import web_dir
-from data.storage import db as db_module
 from research.api import ResearchService
 from research.errors import ResearchError
 
@@ -56,42 +55,21 @@ def _reject_cross_site_form(request: Request) -> None:
             raise HTTPException(status_code=403, detail="cross-origin form post rejected")
 
 
-def _service() -> ResearchService:
-    from app.main import app
-
-    service = getattr(app.state, "research_service", None)
+def _service(request: Request) -> ResearchService:
+    """只从当前应用实例取服务；禁止回落核心全局应用或默认数据库。"""
+    service = getattr(request.app.state, "research_service", None)
     if service is None:
         raise HTTPException(status_code=503, detail="research service not initialized")
     return service
 
 
-def _service_or_testbed() -> ResearchService:
-    """测试环境（app.state 未挂载）下直连默认库构造临时服务面。"""
-    try:
-        return _service()
-    except HTTPException:
-        from portfolio.slots import REGISTRY, ensure_builtins
-
-        ensure_builtins()
-        db = db_module.get_db()
-        # 测试/裸上下文：课题文件夹物化到 DB 旁路目录，不污染仓库 research/
-        return ResearchService(
-            db, registry=REGISTRY, topics_dir=db.db_path.parent / "research_topics"
-        )
-
-
 @router.get("", response_class=HTMLResponse)
 def ledger_board(request: Request):
-    service = _service_or_testbed()
+    service = _service(request)
     topic_rows = service.list_topics()
     experiments = service.list_experiments(include_archived=True)
     stale = service.stale_experiments(days=7)
-    # 实盘清单按调用者过滤（R14B-F2）；admin 看全量
-    _user = getattr(request.state, "user", None) or {}
-    live_lists = _recent_live_lists(
-        user_id=None if _user.get("is_admin") else int(_user.get("id") or 0)
-    )
-    worker_status = _worker_status()
+    worker_status = _worker_status(request)
     return templates.TemplateResponse(
         name="research_ledger.html",
         request=request,
@@ -100,7 +78,6 @@ def ledger_board(request: Request):
             "topics": topic_rows,
             "experiments": [_exp_row(service, e) for e in experiments],
             "stale": stale,
-            "live_lists": live_lists,
             "worker_status": worker_status,
         },
     )
@@ -124,7 +101,7 @@ def _exp_row(service, exp: dict) -> dict:
 
 @router.get("/experiments/{experiment_id}", response_class=HTMLResponse)
 def experiment_detail(request: Request, experiment_id: str):
-    service = _service_or_testbed()
+    service = _service(request)
     detail = service.get_experiment(experiment_id)
     if detail is None:
         raise HTTPException(status_code=404, detail="experiment not found")
@@ -149,12 +126,12 @@ def experiment_detail(request: Request, experiment_id: str):
 
 
 @router.get("/experiments/{experiment_id}/report.json")
-def experiment_report_download(experiment_id: str):
+def experiment_report_download(request: Request, experiment_id: str):
     """完整实验报告下载（§6.5.0 报告完整性：页面不许只有截断视图——
     评审 DS-P1-1）"""
     from fastapi.responses import JSONResponse
 
-    service = _service_or_testbed()
+    service = _service(request)
     detail = service.get_experiment(experiment_id)
     if detail is None:
         raise HTTPException(status_code=404, detail="experiment not found")
@@ -177,7 +154,7 @@ def confirm_verdict(
     reasoning: str = Form(...),
 ):
     _reject_cross_site_form(request)
-    service = _service_or_testbed()
+    service = _service(request)
     session = service.default_human_session()
     try:
         service.confirm_verdict(
@@ -189,20 +166,51 @@ def confirm_verdict(
     return RedirectResponse(f"/research-ledger/experiments/{experiment_id}", status_code=303)
 
 
+@router.get("/topics/{topic_id}/coverage", response_class=HTMLResponse)
+def topic_coverage_page(request: Request, topic_id: str):
+    service = _service(request)
+    topic = service.get_topic(topic_id)
+    if topic is None:
+        raise HTTPException(status_code=404, detail="topic not found")
+    return templates.TemplateResponse(
+        name="research_coverage.html",
+        request=request,
+        context={
+            "title": f"课题覆盖 {topic_id}",
+            "topic": topic,
+            "coverage": service.coverage_topic(topic_id=topic_id),
+            "reviews": service.list_reviews(topic_id=topic_id),
+        },
+    )
+
+
+@router.get("/topics/{topic_id}/coverage.json")
+def topic_coverage_json(request: Request, topic_id: str):
+    """只读覆盖矩阵：计划格、实际实验与结论边界。"""
+    from fastapi.responses import JSONResponse
+
+    service = _service(request)
+    if service.get_topic(topic_id) is None:
+        raise HTTPException(status_code=404, detail="topic not found")
+    return JSONResponse(content=service.coverage_topic(topic_id=topic_id))
+
+
 @router.post("/topics/conclude")
 def conclude_topic(
     request: Request,
     topic_id: str = Form(...),
     conclusion: str = Form(...),
     grade: str = Form(""),
+    claim_scope: str = Form(""),
 ):
     _reject_cross_site_form(request)
-    service = _service_or_testbed()
+    service = _service(request)
     session = service.default_human_session()
     try:
         service.conclude_topic(
             topic_id=topic_id, conclusion=conclusion,
             session_id=session["session_id"], grade=grade or None,
+            claim_scope=claim_scope or None,
         )
     except (ResearchError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -216,7 +224,7 @@ def grant_holdout(
     experiment_id: str = Form(""),
 ):
     _reject_cross_site_form(request)
-    service = _service_or_testbed()
+    service = _service(request)
     session = service.default_human_session()
     # holdout 发放是治理动作，purpose 是它唯一的
     # 留痕内容；表单的 HTML `required` 不是防线（直接 POST 可绕过），空串会
@@ -233,31 +241,6 @@ def grant_holdout(
     return RedirectResponse("/research-ledger", status_code=303)
 
 
-def _recent_live_lists(limit: int = 10, *, user_id: int | None = None) -> list[dict]:
-    """最近清单：**按调用者过滤**（R14B-F2：此前无 WHERE，任何登录用户可读到
-    操作者的持仓与次日买卖计划）。admin 传 user_id=None 时看全量。"""
-    sql = "SELECT * FROM portfolio_live_lists"
-    params: tuple = ()
-    if user_id is not None:
-        sql += " WHERE user_id = ?"
-        params = (int(user_id),)
-    sql += " ORDER BY list_date DESC, id DESC LIMIT ?"
-    params = (*params, int(limit))
-    with db_module.get_db().connect() as conn:
-        rows = conn.execute(sql, params).fetchall()
-    out = []
-    for r in rows:
-        d = dict(r)
-        target = json.loads(d.get("target_json") or "{}")
-        d["buys_count"] = len(target.get("buys", []))
-        d["sells_count"] = len(target.get("sells", []))
-        d["target_json_pretty"] = json.dumps(target, ensure_ascii=False, indent=2)[:3000]
-        out.append(d)
-    return out
-
-
-def _worker_status() -> dict | None:
-    from app.main import app
-
-    worker = getattr(app.state, "research_worker", None)
+def _worker_status(request: Request) -> dict | None:
+    worker = getattr(request.app.state, "research_worker", None)
     return None if worker is None else worker.status()

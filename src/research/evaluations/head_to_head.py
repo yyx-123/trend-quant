@@ -60,6 +60,7 @@ def run_head_to_head(db, experiment: dict, ctx: dict) -> dict:
     from research.stats.psr import psr as _psr
 
     registry = (ctx or {}).get("registry") or REGISTRY
+    market_db = (ctx or {}).get("market_db") or db
     ensure_builtins()
     seed_default_library(db, registry)
 
@@ -82,10 +83,10 @@ def run_head_to_head(db, experiment: dict, ctx: dict) -> dict:
     cfg_a = parse_strategy_yaml(require_version(db, a_ref)["config_yaml"], registry)
     cfg_b = parse_strategy_yaml(require_version(db, b_ref)["config_yaml"], registry)
     result_a = portfolio_service.run_backtest(
-        db, config=cfg_a, registry=registry, run_params=run_params, strategy_ref=a_ref,
+        db, market_db=market_db, config=cfg_a, registry=registry, run_params=run_params, strategy_ref=a_ref,
     )
     result_b = portfolio_service.run_backtest(
-        db, config=cfg_b, registry=registry, run_params=run_params, strategy_ref=b_ref,
+        db, market_db=market_db, config=cfg_b, registry=registry, run_params=run_params, strategy_ref=b_ref,
     )
     runs_out = [
         {"engine_run_id": result_a["run_id"], "window_start": start, "window_end": end,
@@ -111,7 +112,7 @@ def run_head_to_head(db, experiment: dict, ctx: dict) -> dict:
     d_sharpes = []
     n = len(joined)
     if n >= 30:
-        block = max(2, int(round(np.sqrt(n))))
+        block = max(2, round(np.sqrt(n)))
         for _ in range(500):
             idx = _circular_blocks(n, block, rng)
             sa, sb = ra[idx], rb[idx]
@@ -140,8 +141,8 @@ def run_head_to_head(db, experiment: dict, ctx: dict) -> dict:
     ) if len(ra) >= 30 else None
     _rules = load_rules(db)
 
-    from rule_backtest.metrics import compute_summary
     from research.evaluations._common import long_window_annotations
+    from rule_backtest.metrics import compute_summary
 
     # 换手不得报假 0（DS-P1-3 同类残留）——两条腿都落了 engine_runs，
     # 按 fills 实算成交总额。

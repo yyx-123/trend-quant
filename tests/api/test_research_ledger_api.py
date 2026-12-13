@@ -179,3 +179,41 @@ def test_experiment_report_json_endpoint(client, seeded):
     assert resp.status_code == 200
     body = resp.json()
     assert isinstance(body, dict)
+
+
+def test_topic_coverage_page_and_json(client, seeded):
+    page = client.get(f"/research-ledger/topics/{seeded['topic']['id']}/coverage")
+    assert page.status_code == 200
+    assert "覆盖矩阵" in page.text
+    assert seeded["exp"]["id"] in page.text
+    payload = client.get(f"/research-ledger/topics/{seeded['topic']['id']}/coverage.json")
+    assert payload.status_code == 200
+    body = payload.json()
+    assert body["topic_id"] == seeded["topic"]["id"]
+    assert body["summary"]["n_experiments"] == 1
+    assert body["experiments"][0]["role"] == "unplanned"
+
+
+def test_topic_coverage_rejects_unknown_topic(client):
+    assert client.get("/research-ledger/topics/T-NOPE/coverage").status_code == 404
+    assert client.get("/research-ledger/topics/T-NOPE/coverage.json").status_code == 404
+
+
+def test_core_research_disabled_returns_404_and_hides_navigation(test_db):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    application = create_app(research_enabled=False, live_list_enabled=False)
+    test_db.create_user("noresearch", "pw-noresearch")
+    with TestClient(application) as api:
+        api.headers.update({"X-Requested-With": "XMLHttpRequest"})
+        login = api.post(
+            "/api/auth/login", json={"username": "noresearch", "password": "pw-noresearch"}
+        )
+        assert login.status_code == 200
+        missing = api.get("/research-ledger")
+        assert missing.status_code == 404
+        core_page = api.get("/rule-backtest")
+        assert core_page.status_code == 200
+        assert "投研台账" not in core_page.text

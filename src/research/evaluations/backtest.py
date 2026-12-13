@@ -292,7 +292,8 @@ def _wf_stitch(exp_navs: list[list[dict]]) -> list[dict]:
 
 
 def _run_walk_forward_exp_leg(
-    db, *, config, registry, run_params, strategy_ref, folds: list[tuple[str, str]],
+    db, *, market_db=None, config, registry, run_params, strategy_ref,
+    folds: list[tuple[str, str]],
     window_kind: str | None = None,
 ) -> dict:
     """按给定折跑实验腿并拼接 OOS 序列（高原探针的 walk_forward 形态）。
@@ -311,7 +312,7 @@ def _run_walk_forward_exp_leg(
         if window_kind:
             f_params["window_kind"] = window_kind
         res = portfolio_service.run_backtest(
-            db, config=config, registry=registry,
+            db, market_db=market_db, config=config, registry=registry,
             run_params=f_params,
             strategy_ref=strategy_ref,
         )
@@ -409,6 +410,7 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
     from research import holdout
 
     registry = (ctx or {}).get("registry") or REGISTRY
+    market_db = (ctx or {}).get("market_db") or db
     ensure_builtins()
     seed_default_library(db, registry)  # 幂等：benchmark/blank-base 总在库
 
@@ -455,7 +457,7 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
         for k, (f_start, f_end) in enumerate(fold_windows):
             f_params = {**run_params, "window": [f_start, f_end]}
             exp_r = portfolio_service.run_backtest(
-                db, config=config, registry=registry, run_params=f_params,
+                db, market_db=market_db, config=config, registry=registry, run_params=f_params,
                 strategy_ref=f"experiment:{experiment['id']}:wf{k}",
             )
             runs_out.append({
@@ -469,7 +471,7 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
 
                 base_cfg = parse_strategy_yaml(require_version(db, base_ref)["config_yaml"], registry)
                 base_r = portfolio_service.run_backtest(
-                    db, config=base_cfg, registry=registry, run_params=f_params,
+                    db, market_db=market_db, config=base_cfg, registry=registry, run_params=f_params,
                     strategy_ref=base_ref,
                 )
             else:
@@ -479,7 +481,7 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
                 bench_row = latest_version(db, "bench-buy-hold-csi300")
                 bench_cfg = parse_strategy_yaml(bench_row["config_yaml"], registry)
                 base_r = portfolio_service.run_backtest(
-                    db, config=bench_cfg, registry=registry, run_params=f_params,
+                    db, market_db=market_db, config=bench_cfg, registry=registry, run_params=f_params,
                     strategy_ref=bench_row["id"],
                 )
             runs_out.append({
@@ -521,12 +523,12 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
             db, experiment, spec, base_ref, resolved_yaml, is_creation,
             exp_result, base_nav, base_summary, deltas, regime, runs_out,
             start, end, window_kind, touched, window_mode, wf_info,
-            run_params=run_params, registry=registry, config=config,
+            run_params=run_params, registry=registry, config=config, market_db=market_db,
         )
 
     # 实验跑（对照是基准策略同窗重跑——平台执行，不接受自报）
     exp_result = portfolio_service.run_backtest(
-        db, config=config, registry=registry, run_params=run_params,
+        db, market_db=market_db, config=config, registry=registry, run_params=run_params,
         strategy_ref=f"experiment:{experiment['id']}",
     )
     runs_out = [{
@@ -543,7 +545,7 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
         base_row = require_version(db, base_ref)
         base_cfg = parse_strategy_yaml(base_row["config_yaml"], registry)
         base_result = portfolio_service.run_backtest(
-            db, config=base_cfg, registry=registry, run_params=run_params,
+            db, market_db=market_db, config=base_cfg, registry=registry, run_params=run_params,
             strategy_ref=base_ref,
         )
         base_nav = base_result["daily_nav"]
@@ -561,7 +563,7 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
             base_row = bench_row
             bench_cfg = parse_strategy_yaml(bench_row["config_yaml"], registry)
             bench_result = portfolio_service.run_backtest(
-                db, config=bench_cfg, registry=registry, run_params=run_params,
+                db, market_db=market_db, config=bench_cfg, registry=registry, run_params=run_params,
                 strategy_ref=bench_row["id"],
             )
             base_nav = bench_result["daily_nav"]
@@ -589,7 +591,7 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
             try:
                 bench_cfg = _psy(bench300["config_yaml"], registry)
                 bench_result = portfolio_service.run_backtest(
-                    db, config=bench_cfg, registry=registry, run_params=run_params,
+                    db, market_db=market_db, config=bench_cfg, registry=registry, run_params=run_params,
                     strategy_ref=bench300["id"],
                 )
                 bench_nav_for_regime = bench_result["daily_nav"]
@@ -608,7 +610,7 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
         db, experiment, spec, base_ref, resolved_yaml, is_creation,
         exp_result, base_nav, base_summary, deltas, regime, runs_out,
         start, end, window_kind, touched, window_mode, wf_info,
-        run_params=run_params, registry=registry, config=config,
+        run_params=run_params, registry=registry, config=config, market_db=market_db,
         extra_warnings=regime_warnings,
     )
 
@@ -616,7 +618,7 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
 def _assemble_result(db, experiment, spec, base_ref, resolved_yaml, is_creation,
                      exp_result, base_nav, base_summary, deltas, regime, runs_out,
                      start, end, window_kind, touched, window_mode, wf_info,
-                     *, run_params, registry, config, extra_warnings=()) -> dict:
+                     *, run_params, registry, config, market_db=None, extra_warnings=()) -> dict:
     """证据组装 + 判定器全家桶（主路径与 walk_forward 拼接路径共用）。"""
     from portfolio import service as portfolio_service
 
@@ -755,7 +757,8 @@ def _assemble_result(db, experiment, spec, base_ref, resolved_yaml, is_creation,
                 probe_ref = f"experiment:{experiment['id']}:plateau"
                 if wf_folds_for_probe is not None:
                     probe_wf = _run_walk_forward_exp_leg(
-                        db, config=probe_cfg, registry=registry, run_params=run_params,
+                        db, market_db=market_db, config=probe_cfg, registry=registry,
+                        run_params=run_params,
                         strategy_ref=probe_ref, folds=wf_folds_for_probe,
                         window_kind="plateau_probe",
                     )
@@ -769,7 +772,7 @@ def _assemble_result(db, experiment, spec, base_ref, resolved_yaml, is_creation,
                     probe_run_id = None
                 else:
                     probe_result = portfolio_service.run_backtest(
-                        db, config=probe_cfg, registry=registry,
+                        db, market_db=market_db, config=probe_cfg, registry=registry,
                         run_params={**run_params, "window_kind": "plateau_probe"},
                         strategy_ref=probe_ref,
                     )
@@ -921,6 +924,7 @@ def _assemble_result(db, experiment, spec, base_ref, resolved_yaml, is_creation,
         )
         full_run_report = _reports.build_report(
             db,
+            market_db=market_db,
             run_id=exp_result["run_id"],
             nav_rows=exp_result["daily_nav"],
             fills=exp_fills,
@@ -988,8 +992,10 @@ def plateau_warnings(plateau: dict | None, *, is_creation: bool) -> list[str]:
     if plateau.get("low_confidence"):
         pts = plateau.get("neighbor_points")
         return [
-            f"plateau_low_confidence(邻域仅 {pts} 个点 <5，σ 估计低置信——"
-            "本次孤峰检查的结论按低置信处理，勿当作已通过)"
+            (
+                f"plateau_low_confidence(邻域仅 {pts} 个点 <5，σ 估计低置信——"
+                "本次孤峰检查的结论按低置信处理，勿当作已通过)"
+            )
         ]
     return []
 

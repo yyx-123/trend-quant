@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -164,10 +164,12 @@ class TestCalendarGaps:
         assert isinstance(prev, date) and isinstance(nxt, date)
         assert prev <= date.today() <= nxt
 
-    def test_calendar_data_status_current(self) -> None:
-        from core.calendar import calendar_data_status
+    def test_calendar_data_status_current(self, monkeypatch) -> None:
+        import core.calendar as cal
 
-        status = calendar_data_status()
+        monkeypatch.setattr(cal, "market_now", lambda: datetime(2026, 12, 15, 10, 0).astimezone())
+        monkeypatch.setattr(cal, "is_workday", lambda d: d.weekday() < 5)
+        status = cal.calendar_data_status()
         assert status["stale"] is False
         assert status["message"] == ""
 

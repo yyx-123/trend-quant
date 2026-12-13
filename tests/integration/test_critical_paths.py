@@ -10,9 +10,7 @@
 
 from __future__ import annotations
 
-import json
 import sys
-from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +20,7 @@ import pytest
 from portfolio.registry import fresh_registry
 from portfolio.seed import seed_default_library
 from portfolio.slots import register_builtin_modules
-from research import experiments, holdout, lifecycle, sessions, topics
+from research import experiments, sessions, topics
 from research.pipeline import run_experiment
 
 pytestmark = pytest.mark.integration
@@ -73,30 +71,13 @@ def env(test_db, registry):
 # ----------------------------------------------------------------------
 
 
-def test_mcp_research_tools_registered_and_callable(env):
-    """K3/DS-P2-7：MCP 工具此前零覆盖——注册 + 一次真实调用（propose-topic +
-    propose-experiment 入口校验拒绝也走通道）。"""
-    from trend_mcp.research_tools import register_research_tools
-
-    registered = {}
-
-    class FakeMCP:
-        def tool(self):
-            def deco(fn):
-                registered[fn.__name__] = fn
-                return fn
-            return deco
-
-    register_research_tools(FakeMCP())
-    expected = {
-        "research_register_module_catalog", "research_propose_topic",
-        "research_propose_experiment", "research_get_experiment",
-        "research_run_status", "research_search_ledger", "research_list_topics",
-        "research_confirm_verdict", "research_conclude_topic",
-        "research_rerun_experiment", "research_propose_module",
-        "research_promote_to_library",
-    }
-    assert expected <= set(registered)
+def test_research_mcp_adapter_is_removed():
+    """研究 Agent 只走标准 CLI；核心 MCP 不再暴露研究工具或 fallback。"""
+    adapter = ROOT / "src" / "trend_mcp" / "research_tools.py"
+    server = (ROOT / "src" / "trend_mcp" / "server.py").read_text(encoding="utf-8")
+    assert not adapter.exists()
+    assert "register_research_tools" not in server
+    assert "research_tools" not in server
 
 
 def test_cli_subcommands_exist():
@@ -106,7 +87,7 @@ def test_cli_subcommands_exist():
     out = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "research_cli.py"),
          "--help"],
-        capture_output=True, text=True, cwd=str(ROOT), timeout=60,
+        capture_output=True, text=True, cwd=str(ROOT), timeout=60, check=False,
     )
     assert out.returncode == 0
     for cmd in ("propose-topic", "propose-experiment", "ledger", "confirm",
@@ -154,10 +135,10 @@ def test_freeze_gate_applies_even_for_force(test_db, monkeypatch):
 
 def test_live_t1_same_day_buy_not_sellable(test_db, registry):
     """DS-P2-7-9：当日录入的买入 sellable=0（不进入应卖）。"""
-    from portfolio.live import rebuild_account_from_manual_trades
     from gateway.panel import Panel
+    from portfolio.live import rebuild_account_from_manual_trades
 
-    versions = seed_default_library(test_db, registry)
+    seed_default_library(test_db, registry)
     user = test_db.create_user("t1user", "pass12345")
     # 写入面板数据（30 天）
     closes = list(10 + 0.01 * np.arange(40))
@@ -167,7 +148,6 @@ def test_live_t1_same_day_buy_not_sellable(test_db, registry):
     today = days_all[-1]
     # 当日买入 → sellable 应为 0
     test_db.create_manual_trade(user["id"], "P001.SS", today.isoformat(), 10.0, 1000)
-    from data.storage.db import Database
 
     frames = test_db.load_market_data_many(["P001.SS"], price_mode="qfq")
     df = frames["P001.SS"]

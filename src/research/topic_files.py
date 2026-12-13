@@ -1,6 +1,6 @@
 """课题文件夹制（决策 17，详设 §6.4.1）。
 
-每个课题一个文件夹：`research/topics/<topic_id>_<slug>/` 承载
+每个课题一个文件夹：默认 `data/research/topics/<topic_id>_<slug>/` 承载
 TOPIC.md（问题/结论/实验清单）、experiments/<exp_id>/REPORT.md +
 report.json（完整报告，§6.5.0）、manifest.json（复现清单：spec 全文、
 模块版本、data_version、engine/git 版本、窗口）。
@@ -94,7 +94,41 @@ def materialize_topic(db, topic_id: str, *, root: str | Path) -> Path:
             )
 
     (topic_dir / "TOPIC.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _materialize_exploration_files(db, topic_id, topic_dir)
     return topic_dir
+
+
+def _materialize_exploration_files(db, topic_id: str, topic_dir: Path) -> None:
+    """有计划时物化探索层文件；旧课题不产生额外文件。"""
+    with db.connect() as conn:
+        planned = conn.execute(
+            "SELECT 1 FROM research_charters WHERE topic_id = ? LIMIT 1", (topic_id,)
+        ).fetchone()
+    if planned is None:
+        return
+    from research import coverage, plans, review
+
+    plan_payload = {
+        "charters": plans.list_charters(db, topic_id=topic_id),
+        "protocols": plans.list_protocols(db, topic_id=topic_id),
+    }
+    (topic_dir / "PLAN.md").write_text(
+        "# Research Charter / Batch Protocol\n\n```json\n"
+        + json.dumps(plan_payload, ensure_ascii=False, indent=2) + "\n```\n",
+        encoding="utf-8",
+    )
+    coverage_payload = coverage.build_topic_coverage(db, topic_id)
+    (topic_dir / "COVERAGE.md").write_text(
+        "# Coverage（由 DB 重建，勿手改）\n\n```json\n"
+        + json.dumps(coverage_payload, ensure_ascii=False, indent=2) + "\n```\n",
+        encoding="utf-8",
+    )
+    reviews = review.list_reviews(db, topic_id)
+    (topic_dir / "REVIEW.md").write_text(
+        "# ReviewAssessment\n\n```json\n"
+        + json.dumps(reviews, ensure_ascii=False, indent=2) + "\n```\n",
+        encoding="utf-8",
+    )
 
 
 def _render_report_md(exp: dict, verdict_row: dict) -> str:
@@ -109,8 +143,10 @@ def _render_report_md(exp: dict, verdict_row: dict) -> str:
         "",
         f"- 假设：{exp['hypothesis']}",
         f"- 评估模块：{exp['evaluation_module']}（attempt #{exp['attempt_index']}）",
-        f"- 平台建议：{verdict_row.get('suggested_verdict')}；"
-        f"最终判定：{verdict_row.get('final_verdict')}",
+        (
+            f"- 平台建议：{verdict_row.get('suggested_verdict')}；"
+            f"最终判定：{verdict_row.get('final_verdict')}"
+        ),
         f"- 理由：{verdict_row.get('reasoning') or ''}",
         f"- 警告：{', '.join(verdict_row.get('warnings') or [])}",
         "",

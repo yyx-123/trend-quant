@@ -109,6 +109,7 @@ def _require_window_kind(value) -> str:
 def run_backtest(
     db,
     *,
+    market_db=None,
     config: StrategyConfig,
     registry: ModuleRegistry,
     run_params: dict | None = None,
@@ -122,6 +123,7 @@ def run_backtest(
         raise ServiceError("run_params.window [start, end] is required")
     return _run_backtest(
         db,
+        market_db=market_db,
         config=config,
         registry=registry,
         start=date.fromisoformat(str(window[0])[:10]),

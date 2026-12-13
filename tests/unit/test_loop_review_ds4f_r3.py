@@ -411,28 +411,6 @@ def test_sentinel_uses_module_level_threading_reference():
 # ----------------------------------------------------------------------
 
 
-def test_mcp_get_experiment_error_shape(test_db, monkeypatch):
-    import sys
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-    from portfolio.slots import REGISTRY, ensure_builtins
-    from research.api import ResearchService
-
-    ensure_builtins()
-    service = ResearchService(test_db, registry=REGISTRY,
-                             topics_dir=test_db.db_path.parent / "research_topics")
-    from trend_mcp import research_tools
-
-    monkeypatch.setattr(research_tools, "_service", lambda: service)
-    # 直接调内部函数的实现体（工具注册面由 critical_paths 钉子覆盖）
-    fn = research_tools.register_research_tools.__wrapped__ if hasattr(
-        research_tools.register_research_tools, "__wrapped__") else None
-    _ = fn  # 工具是闭包，改为断言源码口径
-    import inspect
-
-    src = inspect.getsource(research_tools)
-    assert '"error": f"experiment not found' in src, \
-        "MCP get_experiment 必须给 error 字段（与同族工具同口径）"
 
 
 def test_cli_recompute_surfaces_skipped():
@@ -440,7 +418,7 @@ def test_cli_recompute_surfaces_skipped():
     sys_path = Path(__file__).resolve().parents[2] / "scripts" / "research_cli.py"
     src = sys_path.read_text(encoding="utf-8")
     assert '"skipped"' in src, "CLI recompute 必须打印 skipped（R3C-P3-3）"
-    assert "frozen_writes" in src, "CLI 同步执行通道必须包 frozen_writes（R3C-P3-1）"
+    assert "research_run_frozen" in src, "CLI 同步执行必须使用统一研究冻结协议"
 
 
 # ----------------------------------------------------------------------
@@ -581,20 +559,6 @@ def test_promote_refuses_version_without_lineage(test_db, registry):
                             experiment_id="E0009", created_by="experiment")
 
 
-def test_mcp_error_payload_classifies_library_errors():
-    """ND-6：业务异常（LibraryError/ServiceError）不得落进"internal error"。"""
-    import sys
-
-    from portfolio.library import LibraryError
-    from portfolio.service import ServiceError
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-    from trend_mcp.research_tools import _error_payload
-
-    for exc in (LibraryError("config already exists as x@1"), ServiceError("base not found")):
-        payload = _error_payload(exc)
-        assert payload["ok"] is False
-        assert "internal error" not in payload["error"], payload
 
 
 # ----------------------------------------------------------------------

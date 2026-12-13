@@ -50,7 +50,7 @@ class BucketScanCtx:
     DSR 的试验次数 N。与 event.py 共用 `_common.EmptyAccount`（单一实现）。
     """
 
-    __slots__ = ("date", "panel", "account", "params", "run_seed", "gateway", "data_version")
+    __slots__ = ("account", "data_version", "date", "gateway", "panel", "params", "run_seed")
 
     def __init__(self, panel, day, upto):
         from portfolio.context import PanelView
@@ -168,6 +168,8 @@ def _subject_key(spec: dict) -> str:
 
 def run_bucket_analysis(db, experiment: dict, ctx: dict) -> dict:
     from portfolio.slots import ensure_builtins  # noqa: F401
+
+    market_db = (ctx or {}).get("market_db") or db
     from research import holdout
 
     registry = ctx["registry"]
@@ -187,13 +189,13 @@ def run_bucket_analysis(db, experiment: dict, ctx: dict) -> dict:
         token_id=(ctx or {}).get("holdout_token"),
     )
 
-    symbols = resolve_universe_symbols(db, spec.get("universe"))
+    symbols = resolve_universe_symbols(market_db, spec.get("universe"))
     liquidity_default = spec.get("universe") in (None, "liquidity_default")
     panel_warnings: list[str] = []
     panel = load_eval_panel(
-        db, symbols=symbols, start=start, end=end, experiment_id=experiment["id"],
+        market_db, symbols=symbols, start=start, end=end, experiment_id=experiment["id"],
         min_amount20=DEFAULT_MIN_AMOUNT20 if liquidity_default else None,
-        warnings_out=panel_warnings,
+        warnings_out=panel_warnings, audit_db=db,
     )
     spec_obj = registry.require(signal_ref, slot="signal")
     module = spec_obj.factory(signal_params)
@@ -208,7 +210,7 @@ def run_bucket_analysis(db, experiment: dict, ctx: dict) -> dict:
     if hasattr(module, "prepare_with_gateway"):
         from gateway.service import Gateway
 
-        _gw = Gateway(db)
+        _gw = Gateway(market_db, audit_db=db)
         _bound = _gw.bind(
             as_of=datetime.combine(pd.Timestamp(end).date(), time(15, 0)),
             caller_layer="research", run_id=experiment["id"],

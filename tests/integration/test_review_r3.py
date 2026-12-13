@@ -453,26 +453,6 @@ def test_dispatch_loop_survives_probe_exception(env, monkeypatch):
 # ----------------------------------------------------------------------
 
 
-def test_mcp_sync_run_wraps_freeze(test_db, registry, monkeypatch):
-    from core import run_freeze
-    from trend_mcp import research_tools
-
-    service = ResearchService(test_db, registry=registry)  # worker=None → 同步路径
-    entered = []
-    orig = run_freeze.frozen_writes
-
-    def _recording():
-        entered.append(True)
-        return orig()
-
-    monkeypatch.setattr(run_freeze, "frozen_writes", _recording)
-    monkeypatch.setattr(
-        "research.pipeline.run_experiment",
-        lambda db, eid, registry=None, holdout_token=None: {"status": "evaluating"},
-    )
-    out = research_tools._run_or_queue(service, "E-DUMMY")
-    assert out["mode"] == "sync"
-    assert entered == [True]  # 冻结写上下文确实进入过
 
 
 # ----------------------------------------------------------------------

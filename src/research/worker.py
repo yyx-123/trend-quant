@@ -57,8 +57,11 @@ class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
 class ResearchWorker:
     """进程内研究 worker：从台账 queued 队列取实验执行（FIFO）。"""
 
-    def __init__(self, db, *, registry, max_workers: int = 2, per_session_cap: int = 1) -> None:
+    def __init__(
+        self, db, *, market_db=None, registry, max_workers: int = 2, per_session_cap: int = 1
+    ) -> None:
         self.db = db
+        self.market_db = db if market_db is None else market_db
         self.registry = registry
         self.max_workers = max(1, min(int(max_workers), 4))
         self.per_session_cap = max(1, int(per_session_cap))
@@ -235,8 +238,10 @@ class ResearchWorker:
 
     def _run_one(self, experiment_id: str, owner: str) -> None:
         try:
-            with run_freeze.frozen_writes():
-                run_experiment(self.db, experiment_id, registry=self.registry)
+            with run_freeze.research_run_frozen(self.market_db):
+                run_experiment(
+                    self.db, experiment_id, registry=self.registry, market_db=self.market_db
+                )
         except Exception:
             _logger.exception("worker crashed on %s", experiment_id)
             try:

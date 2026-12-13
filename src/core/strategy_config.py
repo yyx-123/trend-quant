@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from audit.app_logger import get_logger
@@ -51,8 +52,7 @@ import time as _time
 
 _CACHE_TTL_SECONDS = 30.0
 _cache_lock = _threading.Lock()
-_cache_value: dict[str, Any] | None = None
-_cache_expires_at = 0.0
+_cache_values: dict[str, tuple[dict[str, Any], float]] = {}
 
 
 def invalidate_strategy_config_cache() -> None:
@@ -62,43 +62,51 @@ def invalidate_strategy_config_cache() -> None:
     TTL（30s）后生效；测试夹具每用例调用本函数保证隔离（tests/conftest.py）。
     未来新增应用内写路径时必须调用。"""
 
-    global _cache_value, _cache_expires_at
     with _cache_lock:
-        _cache_value = None
-        _cache_expires_at = 0.0
+        _cache_values.clear()
 
 
-def get_strategy_config() -> dict[str, Any]:
-    """Return the strategy config: DB value, lazily seeded from defaults.
+def _cache_key(db) -> str:
+    if db is None:
+        return "default"
+    path = getattr(db, "db_path", None)
+    if path is not None:
+        return str(Path(path).resolve())
+    return f"object:{id(db)}"
 
-    Falls back to the code defaults when the database is unavailable
-    (bare test/script contexts).
-    """
-    global _cache_value, _cache_expires_at
+
+def get_strategy_config(db=None) -> dict[str, Any]:
+    """读取指定 DB 的策略配置；研究/只读路径只回退默认值，不自动 seed。"""
     now = _time.monotonic()
+    key = _cache_key(db)
     with _cache_lock:
-        if _cache_value is not None and now < _cache_expires_at:
-            return dict(_cache_value)
-
-    from data.storage.db import get_db
+        cached = _cache_values.get(key)
+        if cached is not None and now < cached[1]:
+            return dict(cached[0])
 
     try:
-        db = get_db()
+        if db is None:
+            from data.storage.db import get_db
+
+            db = get_db()
         stored = db.get_config(_CONFIG_KEY, default=None)
         if isinstance(stored, dict):
             cfg = dict(DEFAULT_STRATEGY_CONFIG)
             cfg.update({k: v for k, v in stored.items() if k in _LIVE_KEYS})
         else:
-            # Fresh database: seed it with the code defaults.
             cfg = dict(DEFAULT_STRATEGY_CONFIG)
-            db.set_config(_CONFIG_KEY, dict(cfg))
-    except (RuntimeError, sqlite3.Error) as exc:
+            profile = getattr(db, "schema_profile", "legacy")
+            may_seed = not getattr(db, "readonly", False) and profile in {
+                "legacy", "core", "production",
+            }
+            if may_seed:
+                db.set_config(_CONFIG_KEY, dict(cfg))
+    except (RuntimeError, AttributeError, sqlite3.Error) as exc:
         logger.warning("Strategy config unavailable in DB; using code defaults: %s", exc)
         return dict(DEFAULT_STRATEGY_CONFIG)
 
     with _cache_lock:
-        _cache_value = dict(cfg)
-        _cache_expires_at = now + _CACHE_TTL_SECONDS
+        _cache_values[key] = (dict(cfg), now + _CACHE_TTL_SECONDS)
     return cfg
 
 

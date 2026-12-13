@@ -312,7 +312,7 @@ def test_cli_rejects_non_object_spec(market, registry):
     topic = topics.create_topic(market, session_id=session["session_id"],
                                 title="spec 校验", question="非对象 spec")
     proc = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "research_cli.py"), "--db", str(market.db_path),
+        [sys.executable, str(ROOT / "scripts" / "research_cli.py"), "--db", str(market.db_path), "--market-db", str(market.db_path),
          "propose-experiment", "--topic", topic["id"], "--eval", "portfolio_backtest@1",
          "--spec", "[1, 2]", "--hypothesis", "非对象 spec 必须给业务文案"],
         capture_output=True, text=True, cwd=str(ROOT), timeout=180, check=False,

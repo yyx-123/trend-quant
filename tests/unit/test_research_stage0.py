@@ -86,6 +86,11 @@ def test_stage0_tables_exist(test_db):
         "research_experiments",
         "research_runs",
         "research_verdicts",
+        "research_charters",
+        "research_batch_protocols",
+        "research_protocol_cells",
+        "research_experiment_protocol_links",
+        "research_reviews",
         "research_id_seq",
         "holdout_tokens",
         "module_drafts",
@@ -101,6 +106,58 @@ def test_stage0_tables_exist(test_db):
         "portfolio_live_lists",
     ):
         assert table in names, f"missing table {table}"
+
+
+def test_exploration_objects_append_only(test_db, topic, human_session, base_v1_version, registry):
+    exp = _accepted_experiment(test_db, topic, human_session, base_v1_version, registry)
+    with test_db.connect() as conn:
+        conn.execute(
+            """INSERT INTO research_charters
+               (id, topic_id, version, claim_scope, objective_json, axes_json,
+                budget_json, stop_rules_json, created_by)
+               VALUES ('CH001', ?, 1, 'bounded', '{"primary":"mdd"}', '{}',
+                       '{"max_experiments":2}', '{}', ?)""",
+            (topic["id"], human_session["session_id"]),
+        )
+        conn.execute(
+            """INSERT INTO research_batch_protocols
+               (id, charter_id, version, planned_trials, created_by)
+               VALUES ('BP001', 'CH001', 1, 1, ?)""",
+            (human_session["session_id"],),
+        )
+        conn.execute(
+            """INSERT INTO research_protocol_cells
+               (id, protocol_id, family_key, role, evaluation_module, hypothesis,
+                planned_spec_json, required, expected_information)
+               VALUES ('PC001', 'BP001', 'risk', 'anchor', 'portfolio_backtest@1',
+                       '测试假设', '{}', 1, '验证追加记录不可变')"""
+        )
+        conn.execute(
+            """INSERT INTO research_experiment_protocol_links
+               (experiment_id, protocol_cell_id, family_key, role)
+               VALUES (?, 'PC001', 'risk', 'anchor')""",
+            (exp["id"],),
+        )
+        conn.execute(
+            """INSERT INTO research_reviews
+               (id, topic_id, protocol_id, input_experiment_ids_json,
+                reviewer_session, assessment_json, next_action_json)
+               VALUES ('RV001', ?, 'BP001', ?, ?, '{}', '{}')""",
+            (topic["id"], exp["id"], human_session["session_id"]),
+        )
+        for table, id_column, key, column, value in (
+            ("research_charters", "id", "CH001", "claim_scope", "local"),
+            ("research_batch_protocols", "id", "BP001", "planned_trials", 2),
+            ("research_protocol_cells", "id", "PC001", "hypothesis", "改写"),
+            ("research_experiment_protocol_links", "experiment_id", exp["id"], "family_key", "改写"),
+            ("research_reviews", "id", "RV001", "assessment_json", '{"x":1}'),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(
+                    f"UPDATE {table} SET {column} = ? WHERE {id_column} = ?", (value, key)
+                )
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(f"DELETE FROM {table} WHERE {id_column} = ?", (key,))
 
 
 def test_experiments_append_only_trigger(test_db, topic, human_session, base_v1_version, registry):

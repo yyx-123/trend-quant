@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
-from datetime import date
+import hashlib
+import json
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
@@ -110,12 +112,117 @@ def test_deterministic_reruns_bitwise(market, registry):
            [(t["date"], t["side"], t["symbol"], t["qty"]) for t in r2["trades"]]
 
 
+def _golden_digest(db, result) -> str:
+    payload = {
+        "result": {k: v for k, v in result.items() if k != "run_id"},
+        "tables": {},
+    }
+    with db.connect() as conn:
+        for table in (
+            "engine_runs", "engine_orders", "engine_fills", "engine_unfilled",
+            "engine_positions", "engine_daily_nav",
+        ):
+            order = "run_id" if table == "engine_runs" else "id"
+            rows = conn.execute(
+                f"SELECT * FROM {table} WHERE run_id = ? ORDER BY {order}",
+                (result["run_id"],),
+            ).fetchall()
+            payload["tables"][table] = [
+                {
+                    k: row[k] for k in dict(row)
+                    if k not in {"id", "run_id", "created_at", "started_at", "finished_at", "git_hash"}
+                }
+                for row in rows
+            ]
+
+    def _default(value):
+        if isinstance(value, (date, datetime)):
+            return value.isoformat()
+        if isinstance(value, np.generic):
+            return value.item()
+        return str(value)
+
+    blob = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        default=_default,
+    )
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def test_research_separation_golden(market, registry):
+    """冻结拆库前的七槽数值与六类 Engine 记录，防止重构静默改变语义。"""
+    cfg = parse_strategy_yaml(CFG, registry)
+    result = run_backtest(
+        market, config=cfg, registry=registry,
+        start=date(2023, 3, 1), end=date(2023, 12, 29),
+        initial_capital=1_000_000, store=True,
+    )
+    assert _golden_digest(market, result) == (
+        "067f674021980dd5a54868bb30e1a4facb310c8541a381cf7953972363c1ea89"
+    )
+    assert len(result["trades"]) == 8
+    assert len(result["daily_nav"]) == 218
+    assert result["final_equity"] == 1462041.0364961093
+
+
+def test_dual_database_backtest_matches_legacy_golden(tmp_path, registry):
+    research = Database(tmp_path / "research.db", schema_profile="research")
+    market = Database(tmp_path / "market.db", schema_profile="market_snapshot")
+    _write_symbol(market, "AAA001.SS", _uptrend(seed=1), category="甲")
+    _write_symbol(market, "BBB002.SS", _uptrend(drift=0.0, seed=2), category="乙")
+    _write_symbol(market, "CCC003.SZ", _uptrend(drift=0.001, seed=3), category="甲")
+    readonly_market = Database(
+        market.db_path, schema_profile="market_snapshot", readonly=True
+    )
+    cfg = parse_strategy_yaml(CFG, registry)
+    result = run_backtest(
+        research, market_db=readonly_market, config=cfg, registry=registry,
+        start=date(2023, 3, 1), end=date(2023, 12, 29),
+        initial_capital=1_000_000, store=True,
+    )
+    assert _golden_digest(research, result) == (
+        "067f674021980dd5a54868bb30e1a4facb310c8541a381cf7953972363c1ea89"
+    )
+    with research.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM gateway_audit").fetchone()[0] >= 2
+
+
+def test_backtester_prepares_rank_modules_through_gateway(market, registry):
+    """按生产指标排序的 rank 模块必须像信号模块一样拿到 run 级预加载序列。"""
+    from portfolio.registry import ModuleSpec
+    from portfolio.slots.rank import ByFreshnessRank
+
+    seen: list[dict] = []
+
+    class ProbeRank(ByFreshnessRank):
+        def prepare_with_gateway(self, bound_gateway, symbols, since):
+            seen.append({"symbols": list(symbols), "since": since, "bound": bound_gateway})
+
+    registry.register(ModuleSpec(
+        slot="rank", name="probe_rank", version=1, factory=ProbeRank,
+        params_schema={}, description="预加载探针：行为与 by_freshness 相同",
+    ))
+    cfg = parse_strategy_yaml(CFG.replace("by_freshness@1", "probe_rank@1"), registry)
+    probed = run_backtest(
+        market, config=cfg, registry=registry,
+        start=date(2023, 3, 1), end=date(2023, 6, 30), initial_capital=1_000_000,
+    )
+    assert len(seen) == 1, "rank 模块的 prepare_with_gateway 必须且只被调用一次"
+    assert sorted(seen[0]["symbols"]) == ["AAA001.SS", "BBB002.SS", "CCC003.SZ"]
+    assert seen[0]["since"] < date(2023, 3, 1)
+    baseline = run_backtest(
+        market, config=parse_strategy_yaml(CFG, registry), registry=registry,
+        start=date(2023, 3, 1), end=date(2023, 6, 30), initial_capital=1_000_000,
+    )
+    assert probed["daily_nav"] == baseline["daily_nav"], "预加载钩子不得改变数值"
+
+
+
 def test_slot_limit_enforced(market, registry):
     cfg = parse_strategy_yaml(CFG, registry)
     result = run_backtest(market, config=cfg, registry=registry,
                           start=date(2023, 3, 1), end=date(2023, 12, 29),
                           initial_capital=1_000_000, store=False)
-    positions = EngineStore  # 不落库路径用内存结果：逐日持仓数 ≤ 2
     # 用落库再跑一次拿持仓快照
     result = run_backtest(market, config=cfg, registry=registry,
                           start=date(2023, 3, 1), end=date(2023, 12, 29),
@@ -178,7 +285,6 @@ execution: {module: tail_session@1, params: {slippage_base: 0.0, slippage_tail: 
                           initial_capital=100_000, store=False)
     assert len(result["trades"]) == 1  # 首日买入后不再交易
     assert result["trades"][0]["side"] == "buy"
-    first_close = 10 * np.exp(0)  # 不确定——用 NAV 校验趋势跟随
     nav = result["daily_nav"]
     assert nav[-1]["equity"] > nav[0]["equity"]  # 强趋势标的买入持有应盈利
 

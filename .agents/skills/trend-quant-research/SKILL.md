@@ -1,6 +1,6 @@
 ---
 name: trend-quant-research
-description: 在本仓库（trend quant：投研层 + 标的看板）里做量化投研与查看看板时的操作手册。当用户提到"发起/继续投研课题、提实验、跑回测、看历史研究结论或台账、看看板/标的看板/行情页/批量回测、查数据或调度是否正常"时使用。覆盖：开工前的三件事、投研工作流七步、五个评估模块的 spec 形状与成本预算、判定与统计口径的常见误读、候选结论的横向/纵向/质疑挑战扩展检验、三条操作通道（MCP 工具 / CLI / 文件）、Web 看板与 JSON 接口、数据与服务健康度自查、以及读数字时的口径边界。
+description: 在本仓库（trend quant：投研层 + 标的看板）里做量化投研与查看看板时的操作手册。当用户提到"发起/继续投研课题、提实验、跑回测、看历史研究结论或台账、看看板/标的看板/行情页/批量回测、查数据或调度是否正常"时使用。覆盖：开工前的三件事、投研工作流七步、Research Charter / Batch Protocol 探索控制层、Coverage 覆盖矩阵、独立 ReviewAssessment、local/bounded 关题、五个评估模块的 spec 形状与成本预算、判定与统计口径的常见误读、候选结论的横向/纵向/质疑挑战扩展检验、Agent 标准 CLI、文件与 Web 人类看板、Web 看板与 JSON 接口、数据与服务健康度自查、以及读数字时的口径边界。
 ---
 
 # 投研层操作手册（本仓库）
@@ -13,11 +13,12 @@ description: 在本仓库（trend quant：投研层 + 标的看板）里做量�
 
 ```bash
 # 0.1 读台账：已有/历史课题、实验、判定（含失败实验与复现）
-.venv/Scripts/python.exe scripts/research_cli.py --db data/trend_quant.db topics
-.venv/Scripts/python.exe scripts/research_cli.py --db data/trend_quant.db ledger
+.venv/Scripts/python.exe scripts/research_cli.py topics
+.venv/Scripts/python.exe scripts/research_cli.py ledger
+# 历史课题另读 data/research/legacy_research_topics.json；禁止连接 Production SQLite
 
 # 0.2 读最近一个已关课题的结论与教训（避免重复劳动、避免重复踩坑）
-#     从上一步拿到 topic_id 后，读该课题文件夹（research/topics/<topic_id>_<标题>/）里的：
+#     从上一步拿到 topic_id 后，读旧归档 research/topics/ 或新目录 data/research/topics/ 中对应课题的：
 #       TOPIC.md        结论 + 实验清单 + 关题时冻结的平台量化摘要
 #       RESEARCH_LOG.md 逐实验过程、教训与问题登记（阻塞问题/非阻塞问题）
 #     注意：research/topics/ 被 .gitignore 忽略 → 结论的权威副本必须另存 docs/（见 §10）
@@ -29,30 +30,46 @@ description: 在本仓库（trend quant：投研层 + 标的看板）里做量�
 
 ## 1. 投研工作流七步
 
-| 步 | 动作 | CLI | MCP 工具 | 关键约束 |
-|---|---|---|---|---|
-| 1 | 提课题 | `propose-topic --title --question` | `research_propose_topic` | 课题 id 自动 `T0NN`；问题要可判定 |
-| 2 | 提实验 | `propose-experiment --topic --eval --spec --hypothesis [--run]` | `research_propose_experiment` | `spec` 是 JSON 字符串；不加 `--run` 会停在 queued，需 `run <exp_id>` 派发 |
-| 3 | 跑 | `run <exp_id>` | `research_run_experiment` | 只接受 queued；重复派发会烧试次 |
-| 4 | 平台给建议 | 自动 | `research_run_status` / `research_get_experiment` | suggested ∈ confirmed / rejected / inconclusive |
-| 5 | 确认判定 | `confirm <exp_id> --verdict --reasoning` | `research_confirm_verdict` | **只能按建议或降格**（不可把 inconclusive 提成 confirmed）；reasoning 必填 |
-| 6 | 关题 | `conclude <topic_id> --conclusion --grade` | `research_conclude_topic` | 关题时冻结结论 + 量化摘要；分级可降不可升；`supported` 还要求 0 个 rejected 且方向一致率 ≥0.7 |
-| 7 | 晋升入库 | `promote <exp_id> --strategy-id` | `research_promote_to_library` | 只有 `confirmed` 可晋升；晋升后才有"策略线"可做后续改进型实验的 base |
+| 步 | 动作 | 标准 CLI | 关键约束 |
+|---|---|---|---|
+| 1 | 提课题 | `propose-topic --title --question` | 新框架首个课题为 T101；问题要可判定 |
+| 2 | 提实验 | `propose-experiment --topic --eval --spec --hypothesis [--run]` | `spec` 是 JSON 字符串；不加 `--run` 会停在 queued，需 `run <exp_id>` 派发 |
+| 3 | 跑 | `run <exp_id>` | 只接受 queued；重复派发会烧试次 |
+| 4 | 平台给建议 | `status <exp_id>` / `get-experiment <exp_id>` | suggested ∈ confirmed / rejected / inconclusive |
+| 5 | 确认判定 | `confirm <exp_id> --verdict --reasoning` | **只能按建议或降格**；reasoning 必填 |
+| 6 | 关题 | `conclude <topic_id> --conclusion --grade` | 计划课题另传 `--claim-scope local|bounded` |
+| 7 | 晋升入库 | `promote <exp_id> --strategy-id` | 只有 `confirmed` 可晋升为本地候选 |
 
 三种实验形态：
 - **创建型**：`base=blank-base@1`，七槽全填。免 compound，对照自动切买入持有；**判定不是 confirmed 就不会入库**，也就没有可继续改进的策略线。
 - **改进型**：`base=<库内版本>`，`diff` 只改一个槽（决定血缘与判定口径）。
 - **复现**：`rerun <exp_id>`，同 spec 同 `attempt_index`、`is_reproduction=1`、不计尝试计数；已关课题也可复现。
 
-会话归属：CLI 加 `--new-ai-session <LABEL>`（新 AI 会话）或 `--session <id>`；**不要用缺省的 human-default**（治理动作按 human/AI 归属记账，冒名会污染审计）。MCP 通道的 AI 会话由 token 自动映射，不需要也不接受传 session。
+会话归属：CLI 加 `--new-ai-session <LABEL>`（新 AI 会话）或 `--session <id>`；**不要用缺省的 human-default**（治理动作按 human/AI 归属记账，冒名会污染审计）。Agent 会话只通过标准 CLI 参数归属。
 
-## 2. 三条通道
+
+### 1.5 探索控制层：Research Charter → Batch Protocol → ReviewAssessment
+
+需要多批次探索的课题，在七步执行核心外使用轻量批次循环。**人类通过自然语言发起课题；Agent 负责创建计划、绑定实验和调用标准 CLI，CLI 不是人类操作入口。结果可以启发下一批新假设，但不得回头改变旧实验的评价口径。**
+
+1. **Research Charter**：写清研究问题、候选探索轴、主目标与约束、总预算和停止边界；冻结后不可修改。
+2. **Batch Protocol**：每批只冻结 2–4 个具体 cell。cell 的 spec 必须与后续实验完全一致；不要求课题开始时预写所有后续方向。**有 Charter 的课题，新实验必须绑定 cell；无格非复现实验会阻断 bounded。新 Charter 版本必须 supersede 最新版本，AI 不能自行提高预算。**
+3. **Coverage**：每批结束后读取 `coverage --topic <id>`，区分执行覆盖、证据判定和结论边界。全池混合不等于完成资产分层。
+4. **ReviewAssessment**：主 Agent 用 `review-input` 生成只读结果包，再创建**独立审查子 Agent**。子 Agent 只读结果包，不运行实验、不改 verdict、不发 holdout、不晋升策略；返回固定 JSON 后由主 Agent 通过 `record-review` 追加保存。
+5. **下一批或停止**：看到结果后可提出新方向，但先形成新 Batch Protocol 再运行；计划外新假设形成新 Charter 版本。失败工程走 rerun，局部证伪不等于普遍无效，不显著不等于无效果。
+6. **关题**：有计划课题必须传 `--claim-scope local|bounded`，且不得超过最新 Charter 的范围。local 允许单格有界收尾；bounded 只检查当前有效 lineage 的 required cell，要求非复现 verdicted 实验或明确 skip_reason；superseded 格仅用于审计，一期不自动关成 general。
+
+目标 CLI（详见 `scripts/research_cli.py --help`）：`create-charter`、`create-protocol`、`coverage`、`review-input`、`record-review`。提实验时加 `--protocol-cell <CELL_ID>`；复现保留原格归属，但不消耗新探索预算。
+
+## 2. Agent 操作通道与数据边界
 
 | 通道 | 入口 | 说明 |
 |---|---|---|
-| MCP | 13 个 `research_*` 工具（§1 表）+ `dashboard` / `symbol_detail` / `calc_stop_loss` / `calc_stop_loss_batch` / `list_instruments` / `open_positions` / `add_trade` | 需 `TREND_MCP_TOKENS`（`.env`）；`/mcp` 在 AuthWall 豁免；**不接受调用方直传 holdout token**（放行靠人绑定 + 血缘回溯）。是否挂载取决于客户端配置——没挂载时用 CLI + 直读库，能力等价 |
-| CLI | `scripts/research_cli.py`：`topics` `propose-topic` `propose-experiment` `ledger` `confirm` `rerun` `run` `recompute` `promote` `conclude` | 加 `--db <path>` 可指向非默认库；`--session` / `--new-ai-session` |
-| 文件 | `research/topics/<topic_id>_<标题>/`（TOPIC.md、RESEARCH_LOG.md、`experiments/<EXP_ID>/{manifest.json,report.json,REPORT.md}`、`scripts/`） | 该目录被 gitignore；权威副本另存 `docs/` |
+| 标准 CLI | `scripts/research_cli.py`：`topics` `modules` `propose-topic` `create-charter` `create-protocol` `propose-experiment` `get-experiment` `status` `ledger` `coverage` `review-input` `record-review` `confirm` `rerun` `run` `recompute` `promote` `propose-module` `conclude` | AI 必须加 `--session` / `--new-ai-session`；研究 MCP 已删除 |
+| 人类 Web | `python -m research_app`，默认 `127.0.0.1:8001` | 查看台账、确认判定、关题与人工 holdout；不是 Agent 执行通道 |
+| 文件 | `data/research/topics/<topic_id>_<标题>/`（TOPIC.md、PLAN.md、COVERAGE.md、REVIEW.md、实验报告与 manifest） | 运行产物被 gitignore；权威副本另存 `docs/`；旧 `research/topics/` 只读归档 |
+
+默认研究库为 `data/research/trend_quant_research.db`，行情输入为 `data/trend_quant.db` 的只读连接。可用 `TREND_QUANT_RESEARCH_DB_PATH`、`TREND_QUANT_RESEARCH_MARKET_DB_PATH` 和 `TREND_QUANT_RESEARCH_TOPICS_DIR` 覆盖；精确复现使用不可变快照。CLI 在任何建库前拒绝 Production SQLite，不能再用 `--db data/trend_quant.db`。
 
 ## 3. 实验 spec 形状（5 个评估模块）
 
@@ -68,15 +85,8 @@ description: 在本仓库（trend quant：投研层 + 标的看板）里做量�
 枚举实际可用模块与库内版本（**以命令输出为准，不要背清单**）：
 
 ```bash
-PYTHONPATH=src .venv/Scripts/python.exe -c "
-from portfolio.slots import REGISTRY, ensure_builtins
-from portfolio import library
-from data.storage.db import Database
-ensure_builtins(); db=Database('data/trend_quant.db')
-for s in ('universe','signal','rank','sizing','portfolio_risk','position_risk','execution'):
-    print(s, sorted({f'{m.name}@{m.version}' for m in REGISTRY.list(slot=s)}))
-print([(st['id'], [v['id'] for v in library.list_versions(db, st['id'])]) for st in library.list_strategies(db, include_retired=True)])
-"
+.venv/Scripts/python.exe scripts/research_cli.py modules
+.venv/Scripts/python.exe scripts/research_cli.py library
 ```
 
 命名的约定：`blank-base@1` 是创建型空底；库里另有若干可直接做 base 的策略版本与 `bench-*` 对照基准。
@@ -141,7 +151,7 @@ print([(st['id'], [v['id'] for v in library.list_versions(db, st['id'])]) for st
 | 标的查看 | `/market-view` | 单标的日/周/月 K + 指标 + 自选/持仓（`/api/symbols`、`/api/daily?symbol=`、`/api/my-trades?symbol=`） |
 | 批量回测 | `/batch-backtest` | 全池 × 多策略批量回测与批次对比（`/api/run`、`/api/runs`、`/api/runs/<id>/snapshot`） |
 | 策略管理 | `/rule-backtest` | 规则策略编辑与单标的回测（`/api/meta`、`/api/run`、`/api/result/<id>`、`/api/progress/<id>`） |
-| 投研台账 | `/research-ledger` | 课题/实验/判定 + 报告 JSON（`/research-ledger/experiments/<id>/report.json`）+ 确认判定 / 关题 / 发放 holdout token |
+| 投研台账（独立应用 8001） | `/research-ledger` | 课题/实验/判定 + 报告 JSON + 确认判定 / 关题 / 人工 holdout |
 | 标的管理 | `/instruments` | 标的池、分类、ETF 成分 |
 | 手工交易 | `/manual-trade` | 人工交易记录 |
 
@@ -160,7 +170,7 @@ print([(st['id'], [v['id'] for v in library.list_versions(db, st['id'])]) for st
 | 过去某次回测的净值/成交/未成交 | `engine_runs`（血缘：`config_hash` / `data_version` / `git_hash`）→ `engine_daily_nav` / `engine_fills` / `engine_unfilled` / `engine_positions`（**join 必须带 `run_id`**，见 §8 第 2 条） |
 | 过去某批批量回测的结果与对比 | `batch_backtest_runs` → `batch_backtest_cells`（逐标的逐策略指标）+ `batch_backtest_symbol_features` |
 | 历史手工交易与盈亏 | `manual_trades` |
-| 历史投研结论 | 台账 DB（§0.1 的 `ledger`）+ `research/topics/` 文件 + `docs/` |
+| 历史投研结论 | 新 Research DB + legacy manifest + 新旧课题文件 + `docs/` |
 
 ```bash
 # 例：某标的最近 5 个有数据的交易日（只读）
@@ -210,7 +220,7 @@ r=c.execute('select kind,computed_at from dashboard_snapshot order by rowid desc
 7. 触碰样本外（holdout 窗口）**必须由人发 token**，AI 不能自授权；CLI 的 `--token` 只能传人给的。
 8. 带数值参数的实验成本 ×3（高原探针）——先冒烟再上全池。
 9. 复用/引用历史实验前先看 `is_reproduction`（复现非新尝试）、`attempt_index`（DSR 试验次数输入）、`error`（工程失败原因，失败也占试次）。
-10. `research/topics/` 不在版本控制里 → 交付时把结论与报告副本写进 `docs/`。
+10. 新旧课题目录都不作为 Git 权威副本 → 交付时把结论与报告副本写进 `docs/`。
 
 ## 9. 口径边界（影响你怎么解读结果）
 
@@ -226,4 +236,4 @@ r=c.execute('select kind,computed_at from dashboard_snapshot order by rowid desc
 3. 报告里的每个数字都要能追到台账（run_id / evidence 字段 / `report.json`），**不要手抄**；引用统计量时带上 `n_pairs`、`t_stat`、`dsr_gate_binding` 等限定语。
 4. 判定只按平台建议或**降格**；不要声称"已做多重检验校正 / 已校准"（见 §5）。
 5. 关题后结论冻结；后续复现只更新审计面（实验表追加行），不改结论——若与冻结摘要口径冲突，在 TOPIC.md 顶部加注记说明。
-6. 结论的权威副本写进 `docs/`（`research/topics/` 不入库）。
+6. 结论的权威副本写进 `docs/`（新旧课题运行目录都不是 Git 权威副本）。

@@ -40,6 +40,7 @@ INDICATOR_COLUMNS: tuple[str, ...] = (
 TREND_COLUMNS: tuple[str, ...] = (
     "trend_score", "trend_ma5", "trend_ma10", "price_direction", "confidence",
 )
+_CONFIG_COLUMNS = frozenset(TREND_COLUMNS) | {"ema_s", "ema_m", "ema_l"}
 
 # ---------------------------------------------------------------------------
 # Frame builder (used by the builder pipeline and by tests)
@@ -223,7 +224,8 @@ def get_series(symbol: str, indicator: str, db=None, since: str | None = None) -
     bars = db.load_market_data(symbol)
     if bars.empty:
         return pd.Series(dtype=float)
-    return compute_live_series(bars, indicator)
+    trend_cfg = get_strategy_config(db) if indicator in _CONFIG_COLUMNS else None
+    return compute_live_series(bars, indicator, trend_cfg=trend_cfg)
 
 
 # ---------------------------------------------------------------------------
@@ -306,6 +308,7 @@ def get_series_bulk(
             series.index = pd.to_datetime(frame["time"], errors="coerce")
             out[symbol] = series
 
+    trend_cfg = get_strategy_config(db) if indicator in _CONFIG_COLUMNS else None
     for symbol in unique:
         if symbol in out:
             continue
@@ -318,5 +321,5 @@ def get_series_bulk(
         if bars is None or bars.empty:
             out[symbol] = pd.Series(dtype=float)
         else:
-            out[symbol] = compute_live_series(bars, indicator)
+            out[symbol] = compute_live_series(bars, indicator, trend_cfg=trend_cfg)
     return out

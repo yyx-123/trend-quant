@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ title }} | 本地投研</title>
+  <link rel="stylesheet" href="/static/style.css?v={{ request.app.state.asset_version|default('1', true) }}">
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header__inner">
+      <div class="site-brand">
+        <p class="site-eyebrow">本地研究工作台</p>
+        <h1>Trend Quant Research</h1>
+        <p class="site-subtitle">课题、实验、覆盖、独立评审与判定；Agent 统一使用标准 CLI。</p>
+      </div>
+      <nav class="site-nav">
+        <a href="/research-ledger" class="is-active">投研台账</a>
+      </nav>
+    </div>
+  </header>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>

@@ -11,8 +11,8 @@
 
 from __future__ import annotations
 
-import json
 import os
+import sqlite3
 import tempfile
 import time
 from datetime import date
@@ -165,30 +165,23 @@ def test_strategy_leg_ratio_gate_is_pinned():
     assert res["summary"]["calmar"] is not None, "calmar 不入闸"
 
 
-def test_live_lists_are_per_user(test_db):
-    """R14B-F2：清单必须逐用户隔离，且两用户同日同策略不得互相覆盖。"""
-    from app.routers.research_ledger import _recent_live_lists
-
-    rows = [
-        {"list_date": "2026-09-24", "strategy_version_id": "s@1", "user_id": uid,
-         "as_of": "2026-09-24 14:00:00", "engine_run_id": f"L-{uid}",
-         "target_json": json.dumps({"buys": [{"symbol": f"X{uid}.SS"}], "sells": []})}
-        for uid in (1, 2)
-    ]
+def test_live_lists_storage_keeps_per_user_unique_scope(test_db):
+    """研究展示已移除，但核心 live 表仍须允许不同用户同日同策略。"""
     with test_db.connect() as conn:
-        for row in rows:
+        for user_id in (1, 2):
             conn.execute(
-                "INSERT INTO portfolio_live_lists (list_date, strategy_version_id,"
-                " user_id, as_of, engine_run_id, target_json)"
-                " VALUES (?,?,?,?,?,?)",
-                (row["list_date"], row["strategy_version_id"], row["user_id"],
-                 row["as_of"], row["engine_run_id"], row["target_json"]),
+                """INSERT INTO portfolio_live_lists
+                   (list_date, strategy_version_id, user_id, as_of, target_json)
+                   VALUES ('2026-09-24', 's@1', ?, '2026-09-24 14:00:00', '{}')""",
+                (user_id,),
             )
-    u1 = _recent_live_lists(user_id=1)
-    u2 = _recent_live_lists(user_id=2)
-    assert [r["engine_run_id"] for r in u1] == ["L-1"], "只应看到自己的清单"
-    assert [r["engine_run_id"] for r in u2] == ["L-2"], "两用户同日不得互相覆盖"
-    assert len(_recent_live_lists(user_id=None)) == 2, "admin 口径看全量"
+        assert conn.execute("SELECT COUNT(*) FROM portfolio_live_lists").fetchone()[0] == 2
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+            conn.execute(
+                """INSERT INTO portfolio_live_lists
+                   (list_date, strategy_version_id, user_id, as_of, target_json)
+                   VALUES ('2026-09-24', 's@1', 1, '2026-09-24 14:00:00', '{}')"""
+            )
 
 
 def test_live_lists_schema_migrates_old_table(tmp_path):

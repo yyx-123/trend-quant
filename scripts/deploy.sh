@@ -103,12 +103,21 @@ TREND_MCP_TOKENS=
 # TREND_MCP_ALLOWED_HOSTS=mcp.example.com:* 
 # 内置管理员 yyx 的引导密码（仅首次创建时生效；缺省见 README，首次登录后请改密）
 # TREND_QUANT_BOOTSTRAP_ADMIN_PASSWORD=
+# 线上核心应用明确关闭投研；Agent 本地投研只使用标准 CLI
+TREND_QUANT_RESEARCH_ENABLED=0
+TREND_QUANT_LIVE_LIST_ENABLED=0
 EOF
     chown "$SERVICE_USER:$SERVICE_USER" .env
     chmod 600 .env
     log_warn "  → $INSTALL_DIR/.env"
 else
-    log_info ".env 已存在，跳过（密钥不落脚本）"
+    log_info ".env 已存在，保留现有密钥与配置"
+fi
+
+# 核心代码虽已默认关闭研究，线上仍要求显式配置，避免环境差异重新开放入口。
+if ! grep -Eq '^TREND_QUANT_RESEARCH_ENABLED=0[[:space:]]*(#.*)?$' .env; then
+    log_error ".env 必须显式设置 TREND_QUANT_RESEARCH_ENABLED=0 后才能部署线上核心应用"
+    exit 1
 fi
 
 # 数据与日志目录归属服务用户

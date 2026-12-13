@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from research import sessions, topics
+from research import sessions
 
 pytestmark = pytest.mark.unit
 
@@ -66,7 +66,7 @@ def test_parity_normalize_bars_missing_columns_valueerror():
 
 def test_conclude_topic_rowcount_guard(test_db, human_session):
     """并发/重复 conclude：第二个写者被状态守卫拒绝，结论不被覆盖。"""
-    from research import sessions, topics
+    from research import topics
 
     topic = topics.create_topic(
         test_db, session_id=human_session["session_id"], title="守卫", question="q?"
@@ -202,31 +202,8 @@ def test_module_prescreen_rejects_format_string_dunder():
 # R2-P3-3 / R2-P3-4 MCP 工具错误分类与按用户会话
 # ----------------------------------------------------------------------
 
-def test_mcp_error_payload_classification():
-    from research.errors import HoldoutError
-    from trend_mcp.research_tools import _error_payload
-
-    biz = _error_payload(HoldoutError("window touches holdout; grant a token first"))
-    assert biz["ok"] is False and "holdout" in biz["error"]
-    internal = _error_payload(RuntimeError("sqlite disk I/O error at /secret/path"))
-    assert internal == {"ok": False, "error": "internal error (see server logs)"}
 
 
-def test_mcp_session_per_token_user(test_db):
-    from research import sessions
-    from trend_mcp.research_tools import _ai_session
-
-    class _FakeCtx:
-        class request_context:  # noqa: N801 - 模拟 mcp 请求上下文
-            class request:  # noqa: N801
-                scope = {"state": {"mcp_user": "friend1"}}
-
-    s = _ai_session(test_db, _FakeCtx())
-    assert s["session_id"] == "ai-mcp-friend1"
-    assert s["kind"] == "ai"
-    # 同用户幂等；无 ctx 回退共享默认
-    assert _ai_session(test_db, _FakeCtx())["session_id"] == "ai-mcp-friend1"
-    assert _ai_session(test_db, None)["session_id"] == "ai-mcp-default"
 
 
 # ----------------------------------------------------------------------
@@ -257,23 +234,6 @@ def test_sample_arg_value_requires_value():
 # ctx 必须以 `ctx: Context = None` 形态声明（object 注解 = 死代码）
 # ----------------------------------------------------------------------
 
-def test_mcp_write_tools_annotate_ctx_as_context():
-    import ast as _ast
-    from pathlib import Path
-
-    src = (Path(__file__).resolve().parents[2] / "src" / "trend_mcp"
-           / "research_tools.py").read_text(encoding="utf-8")
-    tree = _ast.parse(src)
-    checked = 0
-    for node in _ast.walk(tree):
-        if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)) and node.name.startswith("research_"):
-            for arg in node.args.args:
-                if arg.arg == "ctx":
-                    assert isinstance(arg.annotation, _ast.Name) and arg.annotation.id == "Context", (
-                        f"{node.name}: ctx 必须注解为 mcp Context（object 注解不触发注入）"
-                    )
-                    checked += 1
-    assert checked >= 7, f"应至少 7 个写工具带 ctx 注解，实际 {checked}"
 
 
 def test_meta_rejected_at_parse_for_unsupported_slots():

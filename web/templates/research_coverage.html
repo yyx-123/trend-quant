@@ -1,0 +1,65 @@
+{% extends "research_base.html" %}
+{% block content %}
+<section class="page">
+  <h2>{{ topic.id }} {{ topic.title }} <small>覆盖矩阵</small></h2>
+  <p class="muted">问题：{{ topic.question }}</p>
+  <p>
+    计划格 {{ coverage.summary.n_planned_cells }}；
+    required {{ coverage.summary.required_cells.total }}，
+    已覆盖 {{ coverage.summary.required_cells.covered }}，
+    跳过 {{ coverage.summary.required_cells.skipped }}，
+    未覆盖 {{ coverage.summary.required_cells.open }}；
+    复现 {{ coverage.summary.n_reproductions }}。
+    bounded 覆盖门：<strong>{{ "通过" if coverage.summary.bounded_coverage_ok else "未通过" }}</strong>
+  </p>
+  <p><a href="/research-ledger/topics/{{ topic.id }}/coverage.json">下载 JSON</a> · <a href="/research-ledger">返回台账</a></p>
+
+  <h3>计划格</h3>
+  <table class="data-table">
+    <thead><tr><th>cell</th><th>角色</th><th>假设族</th><th>维度</th><th>required</th><th>执行</th><th>证据</th><th>满足要求</th></tr></thead>
+    <tbody>
+    {% for c in coverage.planned_cells %}
+      <tr>
+        <td>{{ c.id }}</td><td>{{ c.role }}</td><td>{{ c.family_key }}</td>
+        <td><code>{{ c.dimensions }}</code></td>
+        <td>{{ "是" if c.required else "否" }}</td>
+        <td>{{ c.execution_coverage }}</td><td>{{ c.evidence_verdict }}</td>
+        <td>{{ "是" if c.requirement_met else ("跳过" if c.skipped else "否") }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="8">无计划格（旧课题为 unplanned 足迹）</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <h3>实际实验足迹</h3>
+  <table class="data-table">
+    <thead><tr><th>实验</th><th>角色</th><th>窗口</th><th>universe</th><th>执行</th><th>证据</th><th>复现</th></tr></thead>
+    <tbody>
+    {% for e in coverage.experiments %}
+      <tr>
+        <td><a href="/research-ledger/experiments/{{ e.experiment_id }}">{{ e.experiment_id }}</a></td>
+        <td>{{ e.role }}</td><td>{{ e.window }}</td><td><code>{{ e.universe }}</code></td>
+        <td>{{ e.execution_coverage }}</td><td>{{ e.evidence_verdict }}</td>
+        <td>{{ "是" if e.is_reproduction else "否" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <h3>ReviewAssessment</h3>
+  <table class="data-table">
+    <thead><tr><th>评审</th><th>protocol</th><th>模型</th><th>结论边界</th><th>下一动作</th></tr></thead>
+    <tbody>
+    {% for r in reviews %}
+      <tr>
+        <td>{{ r.id }}</td><td>{{ r.protocol_id }}</td><td>{{ r.reviewer_model }}</td>
+        <td>{{ r.assessment.claim_limit }}</td><td>{{ r.next_action.kind }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5">尚无独立审查回执</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

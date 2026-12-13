@@ -48,13 +48,19 @@ src/
 
 ## 数据存储
 
-单一 SQLite（`data/trend_quant.db`）：`market_data_raw`（不复权日 K，**唯一真源**，append-only 永不回溯改写）、`ex_factors`（除权因子）、`market_data_qfq`（等比前复权日 K，由 raw + 因子本地物化，`core/adjustment.py`，全系统读取入口）、`instrument_metadata`（标的唯一来源）、`instrument_categories`、`rule_strategies`、`job_runs`（任务记录）、`app_config`（策略参数）、`indicator_daily` / `trend_daily` / `trend_param_sets`（预计算缓存）。config/ 仅 `app.yaml`（基础设施）。密钥在 `.env`（TICKFLOW_API_KEY）。
+核心 Production SQLite（`data/trend_quant.db`）与本地 Research SQLite（`data/research/trend_quant_research.db`）分离，不做双向同步。核心库包含：`market_data_raw`（不复权日 K，**唯一真源**，append-only 永不回溯改写）、`ex_factors`（除权因子）、`market_data_qfq`（等比前复权日 K，由 raw + 因子本地物化，`core/adjustment.py`，全系统读取入口）、`instrument_metadata`（标的唯一来源）、`instrument_categories`、`rule_strategies`、`job_runs`（任务记录）、`app_config`（策略参数）、`indicator_daily` / `trend_daily` / `trend_param_sets`（预计算缓存）。config/ 仅 `app.yaml`（基础设施）。密钥在 `.env`（TICKFLOW_API_KEY）。
 
 ## 运行
 
 ```bash
 # 开发
 PYTHONPATH=src .venv/bin/python -m uvicorn app.main:app --reload
+
+# 本地投研应用（独立 Research SQLite，默认 127.0.0.1:8001）
+PYTHONPATH=src .venv/bin/python -m research_app
+
+# Agent 投研统一使用标准 CLI（默认独立研究库；只读本地行情）
+.venv/bin/python scripts/research_cli.py --help
 
 # 测试
 .venv/bin/python -m pytest tests/ -q
@@ -66,7 +72,7 @@ sudo systemctl restart trend-quant.service
 ## 部署（全新实例）
 
 1. `sudo bash scripts/deploy.sh`（/srv/trend-quant、专用非 root 用户 trendquant、frp 直连 8000 无 nginx；详见脚本头注释）；
-2. 编辑 `.env` 补全 `TICKFLOW_API_KEY` 与 `TREND_MCP_TOKENS`（模板见 `.env.example`）；
+2. 编辑 `.env` 补全 `TICKFLOW_API_KEY` 与 `TREND_MCP_TOKENS`，并显式设置 `TREND_QUANT_RESEARCH_ENABLED=0`（缺失时部署脚本失败停止）；
 3. **登录**：内置管理员 `yyx` 随首次启动自动创建（引导密码读 env `TREND_QUANT_BOOTSTRAP_ADMIN_PASSWORD`，缺省为约定默认值，首次登录后请改密；已存在时不重置密码、仅确保 is_admin）；
 4. **类目种子**：`instrument_categories` 表在 src 内无种子来源——全新部署需先导入类目（`scripts/migrate_category_sw2021.py` 或从已有实例导出/导入），否则标的的新增/更新会因类目校验为空集而全部 400；
 5. 行情数据：启动后经「标的管理」批量回填，或从已有实例拷贝 `data/trend_quant.db`。

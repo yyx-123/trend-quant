@@ -4,12 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-A-share ETF trend-tracking system (single-user, self-hosted). FastAPI + Jinja2 frontend, APScheduler for the daily 16:30 data job, SQLite as the sole store, MCP server for external tool access.
+A-share ETF trend-tracking system (single-user, self-hosted). FastAPI + Jinja2 frontend, APScheduler for the daily 16:30 data job, independent Production/Research SQLite stores, core MCP server, and a CLI-only local research workflow.
 
 ## Common Commands
 
 - **Run dev server:** `PYTHONPATH=src .venv/bin/python -m uvicorn app.main:app --reload`
 - **Tests:** `.venv/bin/python -m pytest tests/ -q`
+- **Run local research app:** `PYTHONPATH=src .venv/bin/python -m research_app` (127.0.0.1:8001)
+- **Research CLI:** `.venv/bin/python scripts/research_cli.py --help` (never use Production SQLite as `--db`)
 - **Deploy:** `sudo systemctl restart trend-quant.service` (unit at `/etc/systemd/system/trend-quant.service`, runs uvicorn from `/srv/trend-quant/.venv`)
 - **Disable scheduler in dev:** `TREND_QUANT_DISABLE_SCHEDULER=1`
 
@@ -26,8 +28,10 @@ src/
 │                   instrument_jobs, instrument_admin, indicator_builder
 ├─ rule_backtest/   Rule-based backtesting: engine, condition_engine,
 │                   value_resolver (full-series memoization), registry, loader, service
-├─ app/             HTTP layer: main + routers (orchestration only)
-└─ trend_mcp/       MCP thin adapter (7 tools, Bearer token channel auth)
+├─ app/             Core HTTP layer: main + routers (orchestration only)
+├─ research_app/    Independent local research app (127.0.0.1:8001, no core AuthWall)
+├─ strategy_runtime/ Thin shared seven-slot facade; no research/live adapter imports
+└─ trend_mcp/       Core MCP thin adapter (7 tools only, Bearer token channel auth)
 ```
 
 Dependency direction: `app / trend_mcp → services → core / data`. Never import
@@ -66,10 +70,11 @@ router modules from services/core/data.
 
 ## 投研层（research layer：课题 → 实验 → 判定 → 关题）
 
-- **操作手册（技能）：`.agents/skills/trend-quant-research/SKILL.md`** —— 开工三件事、工作流七步、五个评估模块的 spec 形状与成本预算、判定口径的误读清单、三条通道（MCP/CLI/文件）、看板与 JSON 接口、健康度自查、血泪清单。**开始任何投研工作前先读它。**
-- 开工固定动作：① 读台账（`scripts/research_cli.py --db data/trend_quant.db topics` / `ledger`，或 MCP `research_search_ledger`——"先读台账再提假设"）；② 读最近已关课题的 `research/topics/<T0NN>_<标题>/TOPIC.md` + `RESEARCH_LOG.md`（结论与教训）；③ 查数据新鲜度与服务代码版本（`SKILL.md` §7）。
-- 纪律：判定只按平台建议或**降格**（不可升格）；样本外（≥2025-01-01）**必须由人发 holdout token**；台账 append-only（`UPDATE/DELETE` 被触发器 ABORT，写操作走服务面）；`research/topics/` 被 `.gitignore` 忽略 → 结论副本写进 `docs/`。
-- 历史结论在哪：台账 DB（`research_topics` / `research_experiments` / `research_verdicts`）+ `research/topics/` 文件 + `docs/` 下的课题报告与审查/复核记录（权威副本都落 `docs/`）。
+- **操作手册（技能）：`.agents/skills/trend-quant-research/SKILL.md`** —— 开工三件事、探索控制层、五个评估模块、标准 CLI、独立研究 Web、健康度自查与口径边界。**开始任何投研工作前先读它；Agent 不得使用已删除的 research_* MCP。**
+- 开工固定动作：① 读新 Research 台账（`scripts/research_cli.py topics` / `ledger`）与 `data/research/legacy_research_topics.json`；② 读最近已关课题的权威报告与旧归档（结论与教训）；③ 查数据新鲜度与服务代码版本。CLI 默认写 `data/research/trend_quant_research.db`，只读行情由 `TREND_QUANT_RESEARCH_MARKET_DB_PATH` 指定，禁止 `--db data/trend_quant.db`。
+- 探索控制层：多批次课题使用 Research Charter → Batch Protocol → Coverage → 独立 ReviewAssessment（实现与命令见 `docs/plans/2026-12-06-research-exploration-control-design.md`）。实验用 `--protocol-cell` 绑定冻结格；计划课题关题必须显式 `--claim-scope local|bounded`；结果可启发新批次，不得改写旧批次 spec/verdict。
+- 纪律：判定只按平台建议或**降格**（不可升格）；样本外（≥2025-01-01）**必须由人发 holdout token**；台账 append-only（`UPDATE/DELETE` 被触发器 ABORT，写操作走服务面）；新旧课题目录都不是 Git 权威副本 → 结论副本写进 `docs/`。
+- 历史结论在哪：新 Research SQLite、`data/research/legacy_research_topics.json`、只读旧库/旧 `research/topics/`、新 `data/research/topics/` 与 `docs/` 权威副本。
 - CLI 是 AI 的默认通道：加 `--new-ai-session <LABEL>` 或 `--session <id>`，**不要用缺省的 human-default**（治理动作按 human/AI 归属记账）。
 
 ## Configuration
@@ -77,6 +82,7 @@ router modules from services/core/data.
 - `config/app.yaml` — infra only (timezone, scheduler time, retry, TickFlow limits, logging).
 - Strategy/indicator params — `app_config.strategy` row in DB, accessed via `core/strategy_config.get_strategy_config()` (code defaults as fallback/seed; 30s 进程内 TTL 缓存，写后调 `invalidate_strategy_config_cache()`).
 - Instruments — `instrument_metadata` table (sole source; edited via `/instruments`).
+- Research paths — `TREND_QUANT_RESEARCH_DB_PATH`、`TREND_QUANT_RESEARCH_MARKET_DB_PATH`、`TREND_QUANT_RESEARCH_TOPICS_DIR`; market is `mode=ro`, immutable only for frozen snapshots.
 - Secrets — `.env` (`TICKFLOW_API_KEY`、`TREND_MCP_TOKENS`；env 读取统一经 `core/env.py`，模板见 `.env.example`).
 
 ## 时区约定（P1-5，全仓统一东八区）

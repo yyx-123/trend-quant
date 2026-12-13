@@ -27,9 +27,9 @@ class GatewayViolation(PermissionError):
 
 
 class Gateway:
-    def __init__(self, db, live_overlay=None) -> None:
+    def __init__(self, db, live_overlay=None, *, audit_db=None) -> None:
         self._db = db
-        self.audit = AuditBuffer(db)
+        self.audit = AuditBuffer(db if audit_db is None else audit_db)
         self.metadata = MetadataService(db)
         # 实盘运行器注入的盘中合成 bar 提供者：(symbols, as_of) -> {symbol: bar}
         self._live_overlay = live_overlay
@@ -196,7 +196,7 @@ class BoundGateway:
 
     # 信任边界（评审 DS-P2-11）：__gateway 名称改写只是摩擦；真 PIT 保障 =
     # 门面 as-of 强制 + 前缀稳定性探针 + 越权调用记 audit（见 _reject_violation）。
-    __slots__ = ("_as_of", "_caller_layer", "_data_version", "__gateway", "_run_id")
+    __slots__ = ("__gateway", "_as_of", "_caller_layer", "_data_version", "_run_id")
 
     def __init__(self, gateway: Gateway, *, as_of, caller_layer: str, run_id: str | None) -> None:
         self.__gateway = gateway

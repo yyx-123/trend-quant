@@ -92,6 +92,7 @@ def conclude_topic(
     experiment_ids: list[str] | None = None,
     grade: str | None = None,
     summary: dict | None = None,
+    claim_scope: str | None = None,
 ) -> dict:
     """关闭课题。校验（详设 §6.4.1 + 决策 20 §6.4.2）：
 
@@ -115,6 +116,40 @@ def conclude_topic(
 
     if summary is None:
         summary = build_conclusion_summary(db, topic_id)
+
+    with db.connect() as conn:
+        planned = conn.execute(
+            """SELECT claim_scope FROM research_charters
+               WHERE topic_id = ? ORDER BY version DESC LIMIT 1""",
+            (topic_id,),
+        ).fetchone()
+    if planned is not None and claim_scope is None:
+        raise TopicError("planned topics require claim_scope=local|bounded")
+    if claim_scope is not None:
+        if claim_scope not in ("local", "bounded"):
+            raise TopicError("claim_scope must be local or bounded (general requires human review)")
+        if planned is not None:
+            allowed_scopes = {
+                "local": {"local"},
+                "bounded": {"local", "bounded"},
+                "general": {"local", "bounded"},
+            }
+            if claim_scope not in allowed_scopes[planned["claim_scope"]]:
+                raise TopicError(
+                    f"claim_scope {claim_scope} exceeds charter scope {planned['claim_scope']}"
+                )
+        from research import coverage as coverage_mod
+
+        coverage = coverage_mod.build_topic_coverage(db, topic_id)
+        if claim_scope == "bounded" and not coverage_mod.bounded_coverage_ok(coverage):
+            raise TopicError(
+                "bounded conclusion requires every required cell to have a non-reproduction "
+                "verdicted experiment or an explicit skip_reason"
+            )
+        summary["research_scope"] = {
+            "claim_scope": claim_scope,
+            "coverage": coverage,
+        }
     suggested = summary.get("suggested_grade") or "insufficient-evidence"
     if grade is not None and not check_grade_allowed(suggested, grade):
         raise TopicError(

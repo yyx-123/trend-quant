@@ -87,7 +87,7 @@ def test_cli_run_failure_exit_code_is_nonzero(market, registry):
     env = _env(market, registry)
     root = Path(__file__).resolve().parents[2]
     proc = _cli(
-        root, "--db", str(market.db_path), "propose-experiment",
+        root, "--db", str(market.db_path), "--market-db", str(market.db_path), "propose-experiment",
         "--topic", env["topic"]["id"], "--eval", "portfolio_backtest@1",
         "--spec", json.dumps(_holdout_spec(env["versions"]["base-v1"])),
         "--hypothesis", "跑到失败时退出码必须非 0（R22B-F2 钉子）", "--run",
@@ -103,13 +103,13 @@ def test_cli_rerun_failure_exit_code_is_nonzero(market, registry):
     env = _env(market, registry)
     root = Path(__file__).resolve().parents[2]
     first = _cli(
-        root, "--db", str(market.db_path), "propose-experiment",
+        root, "--db", str(market.db_path), "--market-db", str(market.db_path), "propose-experiment",
         "--topic", env["topic"]["id"], "--eval", "portfolio_backtest@1",
         "--spec", json.dumps(_holdout_spec(env["versions"]["base-v1"])),
         "--hypothesis", "复现失败同样要给非 0 退出码（R22B-F2 钉子）", "--run",
     )
     exp_id = json.loads(first.stdout.strip().splitlines()[0])["experiment_id"]
-    proc = _cli(root, "--db", str(market.db_path), "rerun", exp_id, "--run")
+    proc = _cli(root, "--db", str(market.db_path), "--market-db", str(market.db_path), "rerun", exp_id, "--run")
     assert proc.returncode == 1, f"复现失败必须非 0：\n{proc.stdout}\n{proc.stderr}"
     last = json.loads(proc.stdout.strip().splitlines()[-1])
     assert last["run_status"] == "failed" and ("holdout" in (last["run_error"] or ""))

@@ -174,13 +174,18 @@ def add_version_yaml(
     return add_version(db, strategy_id, config, **kwargs)
 
 
-def _version_by_hash(db, config_hash: str) -> dict | None:
+def get_version_by_hash(db, config_hash: str) -> dict | None:
     with db.connect() as conn:
         row = conn.execute(
             "SELECT * FROM portfolio_strategy_versions WHERE config_hash = ?",
             (config_hash,),
         ).fetchone()
     return row_to_dict(row)
+
+
+def _version_by_hash(db, config_hash: str) -> dict | None:
+    """兼容旧内部调用；公共查询入口为 get_version_by_hash。"""
+    return get_version_by_hash(db, config_hash)
 
 
 def get_version(db, version_id: str) -> dict | None:

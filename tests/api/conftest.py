@@ -22,6 +22,8 @@ os.environ.setdefault("TREND_QUANT_LOG_DIR", "logs/test")
 # db_module.get_db 指向的对象；若首次导入发生在下方 isolate_api_db 的补丁窗口
 # 内，服务模块会永久捕获某个测试的临时 lambda（其闭包指向该测试的 tmp 库），
 # 后续所有测试的请求都会读写到第一个测试的临时库，造成跨测试污染。
+# 旧核心研究 API 回归显式开启；生产默认与研究应用均不依赖此测试设置。
+os.environ.setdefault("TREND_QUANT_RESEARCH_ENABLED", "1")
 import app.main  # noqa: F401
 
 
@@ -50,7 +52,7 @@ def isolate_api_db(test_db, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(db_module, "get_db", lambda: test_db)
     monkeypatch.setattr(db_module, "_db_instance", test_db)
     # Also intercept init_db so lifespan() re-uses our test DB
-    monkeypatch.setattr(db_module, "init_db", lambda db_path=None: test_db)
+    monkeypatch.setattr(db_module, "init_db", lambda db_path=None, **kwargs: test_db)
 
 
 @pytest.fixture
