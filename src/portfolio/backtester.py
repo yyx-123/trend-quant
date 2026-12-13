@@ -302,8 +302,7 @@ def run_backtest(
             # trend_score_cross 等需要面板外数据的模块：经受限句柄在 run 级
             # as_of 下取生产指标（模块实例级缓存，日内不重取；评审 A-P1-4 接线）
             bound_run = gateway.bind(as_of=as_of, caller_layer="portfolio", run_id=run_id)
-            if signal_mod is not None and hasattr(signal_mod, "prepare_with_gateway"):
-                signal_mod.prepare_with_gateway(bound_run, list(panel.symbols), load_start)
+            prepare_gateway_modules(modules, bound_run, panel.symbols, load_start)
 
             prisk_mod = modules.get("position_risk")
             exec_mod = modules.get("execution")
@@ -452,6 +451,23 @@ def run_backtest(
         "warnings": run_warnings,
         "final_equity": nav_rows[-1]["equity"] if nav_rows else initial_capital,
     }
+
+
+def prepare_gateway_modules(modules, bound_gateway, symbols, since) -> list[str]:
+    """给声明了 ``prepare_with_gateway`` 的单模块槽预加载面板外数据（run 级 as_of）。
+
+    信号槽之外的模块（如按生产趋势值排序的 rank 模块）同样需要只读的生产
+    指标序列；只调用声明了钩子的槽，``portfolio_risk``（列表）与无钩子模块
+    不受影响，既有策略的数值路径保持不变（黄金测试锁定）。
+    """
+    prepared: list[str] = []
+    for slot, module in modules.items():
+        if module is None or isinstance(module, list):
+            continue
+        if hasattr(module, "prepare_with_gateway"):
+            module.prepare_with_gateway(bound_gateway, list(symbols), since)
+            prepared.append(slot)
+    return prepared
 
 
 def _universe_symbols(metadata_svc, config: StrategyConfig, registry) -> list[str]:

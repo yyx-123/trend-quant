@@ -23,6 +23,7 @@ from datetime import date, datetime
 import numpy as np
 import pandas as pd
 
+from audit.app_logger import get_logger
 from engine.models import Account, Position
 from engine.profiles import min_buy_qty
 from gateway.service import Gateway
@@ -33,12 +34,11 @@ from portfolio.backtester import (
     _precompute_atr,
     evaluate_exits,
     instantiate_modules,
+    prepare_gateway_modules,
     select_entries,
 )
 from portfolio.context import AccountView, DayContext, PanelView
 from portfolio.strategy import parse_strategy_yaml
-
-from audit.app_logger import get_logger
 
 logger = get_logger(__name__)
 
@@ -294,9 +294,13 @@ def generate_daily_list(
     signal_mod = modules.get("signal")
     if signal_mod is not None and hasattr(signal_mod, "prepare"):
         signal_mod.prepare(panel)
-    if signal_mod is not None and hasattr(signal_mod, "prepare_with_gateway"):
+    if any(
+        hasattr(module, "prepare_with_gateway")
+        for module in modules.values()
+        if module is not None and not isinstance(module, list)
+    ):
         bound_run = gateway.bind(as_of=as_of, caller_layer="live")
-        signal_mod.prepare_with_gateway(bound_run, list(panel.symbols), pad_start)
+        prepare_gateway_modules(modules, bound_run, panel.symbols, pad_start)
     prisk = modules.get("position_risk")
     account = rebuild_account_from_manual_trades(
         db, user_id=user_id, initial_capital=initial_capital,
