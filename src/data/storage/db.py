@@ -1020,6 +1020,7 @@ class Database:
                     stop_atr_mul REAL,
                     risk_budget_pct REAL,
                     asset_type TEXT,
+                    list_status TEXT NOT NULL DEFAULT 'L',
                     start_date TEXT,
                     updated_at TEXT DEFAULT (datetime('now','localtime'))
                 );
@@ -1027,6 +1028,14 @@ class Database:
                     ON instrument_metadata(category_l1, category_l2, category_l3);
                 CREATE INDEX IF NOT EXISTS idx_instrument_metadata_sort
                     ON instrument_metadata(priority_l1, priority_l2, priority_l3, sort_order, symbol);
+
+                -- 历史 ST 正例日记录：出现 (symbol, trade_date) 即表示当日 ST。
+                -- 非 ST 依赖回填覆盖范围判断；当前 ST 未接入时不得据此推断当前状态。
+                CREATE TABLE IF NOT EXISTS stock_st_daily (
+                    symbol TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    PRIMARY KEY (symbol, trade_date)
+                );
 
                 CREATE TABLE IF NOT EXISTS instrument_categories (
                     path TEXT PRIMARY KEY,
@@ -1393,6 +1402,7 @@ class Database:
             "stop_atr_mul": "REAL",
             "risk_budget_pct": "REAL",
             "asset_type": "TEXT",
+            "list_status": "TEXT NOT NULL DEFAULT 'L'",
             "start_date": "TEXT",
         }
         # 指标/趋势缓存记录构建时的行情内容版本（见 data_versions），
@@ -1742,6 +1752,7 @@ class Database:
                     item.get("stop_atr_mul"),
                     item.get("risk_budget_pct"),
                     str(item.get("asset_type") or "").strip() or None,
+                    str(item.get("list_status") or "L").strip().upper(),
                     str(item.get("start_date") or "").strip() or None,
                 )
             )
@@ -1753,8 +1764,8 @@ class Database:
                 """INSERT INTO instrument_metadata
                    (symbol, name, category_l1, category_l2, category_l3, factor_tags,
                     region_tag, priority_l1, priority_l2, priority_l3, sort_order, source,
-                    enabled, stop_atr_mul, risk_budget_pct, asset_type, start_date, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    enabled, stop_atr_mul, risk_budget_pct, asset_type, list_status, start_date, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                     datetime('now','localtime'))
                    ON CONFLICT(symbol) DO UPDATE SET
                      name=excluded.name,
@@ -1772,6 +1783,7 @@ class Database:
                      stop_atr_mul=COALESCE(excluded.stop_atr_mul, instrument_metadata.stop_atr_mul),
                      risk_budget_pct=COALESCE(excluded.risk_budget_pct, instrument_metadata.risk_budget_pct),
                      asset_type=COALESCE(excluded.asset_type, instrument_metadata.asset_type),
+                     list_status=COALESCE(excluded.list_status, instrument_metadata.list_status),
                      start_date=COALESCE(excluded.start_date, instrument_metadata.start_date),
                      updated_at=datetime('now','localtime')""",
                 records,

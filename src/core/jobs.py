@@ -38,6 +38,7 @@ def _pool_symbols() -> list[str]:
             item
             for item in get_db().list_instrument_metadata()
             if bool(item.get("enabled", True))
+            and str(item.get("list_status") or "L").upper() != "D"
         ]
     except (RuntimeError, sqlite3.Error) as exc:
         logger.warning("Instrument metadata unavailable (%s); daily update will cover benchmarks only", exc)
