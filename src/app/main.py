@@ -25,7 +25,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.routers import (
     auth,
-    batch_backtest,
     instruments,
     manual_trade,
     market_view,
@@ -115,12 +114,6 @@ async def lifespan(app: FastAPI):
             logger.info("Daily DB backup completed: %s", dest)
         except Exception:
             logger.exception("Daily DB backup failed")
-
-    # Batch backtest orphan cleanup: worker threads are daemon and die with
-    # the process, so any batch still 'running' at boot is an orphan.
-    interrupted = db.mark_interrupted_batch_runs()
-    if interrupted:
-        logger.warning("Marked %d orphaned batch backtest run(s) as interrupted", interrupted)
 
     # 三个 JobManager（批量补齐/新增标的/ETF 重仓导入）的中断任务同样
     # 标记 interrupted + 落 job_runs（P2-9，比照批量回测）。
@@ -642,7 +635,6 @@ def create_app(
     application.include_router(market_view.router)
     application.include_router(subject_market.router)
     application.include_router(manual_trade.router)
-    application.include_router(batch_backtest.router)
     application.include_router(auth.router)
     if research:
         from app.routers import research_ledger

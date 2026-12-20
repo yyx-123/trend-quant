@@ -75,32 +75,11 @@ def test_trade_count_labels_disambiguate_fills_vs_round_trips():
     market = _read("web/static/js/market_view.js")
     assert "成交笔数" in market, "汇总表必须标明是成交笔数"
     assert "平仓笔数" in market, "年度表必须标明是平仓回合数"
-    batch = _read("web/static/js/batch_backtest.js")
-    tmpl = _read("web/templates/batch_backtest.html")
-    assert "'成交笔数'" in batch or '"成交笔数"' in batch
-    assert "平仓笔数" in tmpl, "格子弹窗年度表头必须标明平仓回合数"
-    for src, name in ((market, "market_view.js"), (batch, "batch_backtest.js"), (tmpl, "batch_backtest.html")):
-        assert "交易数" not in src, f"{name} 仍存在无口径的 交易数 标签"
+    assert "交易数" not in market, "market_view.js 仍存在无口径的 交易数 标签"
 
 
 # --------------------------------------------------------------------------
 # R22A-F3
-# --------------------------------------------------------------------------
-
-
-def test_batch_compare_delta_is_paired_per_cell():
-    """R22A-F3：跨批次 Δ年化 必须是**逐格作差后取中位数**（与后端同口径）。"""
-    js = _read("web/static/js/batch_backtest.js")
-    assert "medB.annual_return - medA.annual_return" not in js, (
-        "不得再算 两个中位数之差（实测 −0.97pp vs 逐格 −1.74pp）"
-    )
-    block = js[js.index("function renderCompare"):js.index("function renderCompareSymbols")]
-    assert "perPairDelta" in block, "必须逐格作差后再聚合"
-    assert "p.b.annual_return - p.a.annual_return" in block
-
-
-# --------------------------------------------------------------------------
-# R22A-F4
 # --------------------------------------------------------------------------
 
 

@@ -105,64 +105,6 @@ def test_sanitize_ratio_metrics_semantics():
     assert keep["sharpe"] == DEGENERATE_SHARPE_ABS_LIMIT / 2
 
 
-def test_export_live_trades_scoped_by_user(test_db, monkeypatch):
-    """R12B-F1：`live_trades.csv` 必须按调用者过滤（此前是全体用户的实盘成交）。
-
-    两层都钉：① 取数助手按 user_id 过滤；② **HTTP 端点**把调用者 id 传下去
-    （直接调路由函数，覆盖"助手对了但端点忘记传"的形态）。
-    """
-    import asyncio
-
-    from services.backtest_export import _live_trades_frame
-
-    u1 = test_db.create_user("u1", "pass12345")["id"]
-    u2 = test_db.create_user("u2", "pass12345")["id"]
-    for uid, sym in ((u1, "AAA.SS"), (u2, "BBB.SS")):
-        trade = test_db.create_manual_trade(uid, sym, "2024-03-01", 10.0, 100)
-        test_db.close_manual_trade(int(trade["id"]), "2024-03-05", 11.0)
-    only_u1 = _live_trades_frame(test_db, user_id=u1)
-    assert list(only_u1["symbol"]) == ["AAA.SS"], "只应返回调用者自己的成交"
-    assert all(only_u1["user_id"] == u1)
-    # 本地脚本口径（user_id=None）仍取全部——单操作员场景
-    assert len(_live_trades_frame(test_db)) == 2
-
-    # ② 端点层：把导出入口打桩，断言端点**确实把调用者 id 传下去**
-    #    （覆盖"取数助手对了、端点忘记传 id"的形态）；产物过滤本身由上一步覆盖。
-    batch = {
-        "batch_id": "B-r12-scope", "name": "scope", "status": "completed",
-        "categories_json": "[]", "strategy_snapshot_json": "[]", "config_json": "{}",
-        "total_cells": 0,
-    }
-    assert test_db.create_batch_run_if_idle(batch) is True
-    import services.backtest_export as be
-    from app.routers.batch_backtest import export_batch
-
-    seen: list[dict] = []
-
-    def fake_export(db, batch_id, **kw):
-        seen.append(kw)
-        return {"batch_id": batch_id, "dir": "stub", "files": {}}
-
-    monkeypatch.setattr(be, "export_batch_analysis", fake_export)
-    asyncio.run(export_batch(
-        "B-r12-scope", compare="", live=True, live_all=False,
-        user={"id": u1, "username": "u1", "is_admin": False},
-    ))
-    assert seen and seen[-1]["user_id"] == u1, "HTTP 导出必须按调用者过滤"
-    # admin 显式要求全量时才传 None
-    asyncio.run(export_batch(
-        "B-r12-scope", compare="", live=True, live_all=True,
-        user={"id": u2, "username": "u2", "is_admin": True},
-    ))
-    assert seen[-1]["user_id"] is None
-    # 非 admin 传 live_all=true 不得越权
-    asyncio.run(export_batch(
-        "B-r12-scope", compare="", live=True, live_all=True,
-        user={"id": u1, "username": "u1", "is_admin": False},
-    ))
-    assert seen[-1]["user_id"] == u1, "非 admin 不得越权导出全体用户"
-
-
 def test_engine_runs_delete_guard_migrates_to_existing_db(tmp_path):
     """R12A backlog：禁删守卫必须能**迁移**到已存在的库（DROP+CREATE 而非 IF NOT EXISTS）。
 
@@ -210,25 +152,3 @@ def test_engine_runs_delete_guard_migrates_to_existing_db(tmp_path):
         assert "is append-only" in sql, "改弱的定义必须被 DROP+CREATE 覆盖回强定义"
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("DELETE FROM engine_runs WHERE run_id='R-mig'")
-
-
-def test_batch_run_frozen_enters_freeze_gate(monkeypatch):
-    """R12B-F4：批次执行必须包在运行期冻结门里（决策 A3）。"""
-    from core import run_freeze
-    from rule_backtest.batch_service import BatchBacktestService
-
-    entered = []
-
-    class _Ctx:
-        def __enter__(self):
-            entered.append("enter")
-
-        def __exit__(self, *exc):
-            entered.append("exit")
-            return False
-
-    monkeypatch.setattr(run_freeze, "frozen_writes", lambda: _Ctx())
-    with pytest.raises(ValueError):
-        # 批次不存在 → run_batch 抛错，但冻结门必须已经进入过
-        BatchBacktestService().run_batch_frozen("NOPE")
-    assert entered == ["enter", "exit"], "批次执行必须在冻结门内（且异常时正确退出）"

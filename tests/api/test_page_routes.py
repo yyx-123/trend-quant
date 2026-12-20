@@ -8,7 +8,6 @@ import pytest
 PAGES = [
     "/rule-backtest",
     "/market-view",
-    "/batch-backtest",
     "/subject-market",
     "/instruments",
     "/manual-trade",
@@ -27,3 +26,11 @@ def test_root_redirects_to_subject_market(client) -> None:
     resp = client.get("/", follow_redirects=False)
     assert resp.status_code == 307
     assert resp.headers["location"] == "/subject-market"
+
+
+def test_batch_backtest_route_is_not_registered() -> None:
+    from app.main import app
+
+    assert not any(
+        getattr(route, "path", "").startswith("/batch-backtest") for route in app.routes
+    )

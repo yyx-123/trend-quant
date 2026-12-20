@@ -1779,15 +1779,11 @@
     }
   }
 
-  // Batch drill-down context (批量回测快照重跑模式): when set, the backtest
-  // runs the frozen strategy payload from the batch snapshot instead of the
-  // current DB version, over the batch-recorded date range.
-  let drillContext = null;
 
   async function runRuleBacktest() {
     const symbol = selectedSymbol();
-    const strategyIds = drillContext ? [] : selectedStrategyIds();
-    if (!symbol || (!strategyIds.length && !drillContext)) return;
+    const strategyIds = selectedStrategyIds();
+    if (!symbol || !strategyIds.length) return;
     runBacktestBtnEl.disabled = true;
     runBacktestBtnEl.textContent = '回测中';
     showBacktestProgress();
@@ -1798,7 +1794,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           strategy_ids: strategyIds,
-          strategy_config: drillContext ? drillContext.strategy_config : null,
+          strategy_config: null,
           symbol,
           start_date: backtestStartEl.value,
           end_date: backtestEndEl.value,
@@ -1959,62 +1955,10 @@
   }
   updateBacktestEndMax();
 
-  // --- Batch drill-down (快照重跑模式) ---
-  const drillBannerEl = document.getElementById('mvDrillBanner');
-  const drillBannerTextEl = document.getElementById('mvDrillBannerText');
-  const drillExitBtnEl = document.getElementById('mvDrillExitBtn');
-
-  function exitDrillMode() {
-    drillContext = null;
-    drillBannerEl.hidden = true;
-    updateStrategyDropdownLabel();
-    // 去掉 URL 上的钻取参数，避免刷新后再次触发
-    window.history.replaceState({}, '', '/market-view');
-  }
-
-  drillExitBtnEl.addEventListener('click', exitDrillMode);
-
-  async function initDrillMode() {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('drill') !== '1') return;
-    const batchId = params.get('batch_id') || '';
-    const strategyId = params.get('strategy_id') || '';
-    const symbol = (params.get('symbol') || '').trim().toUpperCase();
-    if (!batchId || !strategyId || !symbol) return;
-    let snap = null;
-    try {
-      const qs = new URLSearchParams({ strategy_id: strategyId, symbol });
-      const resp = await fetch(`/batch-backtest/api/runs/${encodeURIComponent(batchId)}/snapshot?${qs}`);
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.detail || '批次快照读取失败');
-      snap = data;
-    } catch (err) {
-      // 行内提示（P2-28：替代原生 alert）后回退常规模式
-      chartTitleEl.textContent = `批次快照读取失败（${err.message}），已回退常规模式。`;
-      window.history.replaceState({}, '', '/market-view');
-      return;
-    }
-    drillContext = snap;
-    drillBannerTextEl.textContent =
-      `批次快照重跑：${snap.batch_name || snap.batch_id} / ${snap.strategy_name || snap.strategy_id}` +
-      `，区间 ${snap.start_date || '起点'} ~ ${snap.end_date || '—'}。` +
-      '结果基于批次快照重跑，可能因历史数据修正产生轻微差异。';
-    drillBannerEl.hidden = false;
-    backtestStrategyLabelEl.textContent = `${snap.strategy_name || snap.strategy_id}（批次快照）`;
-    symbolSearchEl.value = symbol;
-    symbolInputEl.value = symbol;
-    await loadDaily(symbol);
-    if (snap.start_date) backtestStartEl.value = String(snap.start_date).slice(0, 10);
-    if (snap.end_date) backtestEndEl.value = String(snap.end_date).slice(0, 10);
-    updateBacktestRangeLabel();
-    await runRuleBacktest();
-  }
-
-  // URL 直达入口：?drill=1 走批次快照钻取；?symbol=XXX 直接加载该标的
+  // URL 直达入口：?symbol=XXX 直接加载该标的
   //（标的看板「查看」按钮跳转）。
   async function initFromUrl() {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('drill') === '1') return initDrillMode();
     const symbol = (params.get('symbol') || '').trim().toUpperCase();
     if (!symbol) return;
     const matched = allSymbols.find((item) => (item.symbol || '').toUpperCase() === symbol) || null;

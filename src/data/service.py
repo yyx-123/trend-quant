@@ -17,7 +17,6 @@ from core.bars import (
     PERIOD_WEEKLY,
     bars_through_today,
     date_span,
-    fitted_period_rows,
     is_period_bar_provisional,
     normalize_period,
     period_key,
@@ -491,42 +490,6 @@ class DataService:
         rows = self.market_store.replace_history(symbol, qfq)
         return {"symbol": symbol, "status": "ok", "rows": int(rows)}
 
-    def refresh_fitted_period_bars(
-        self, symbol: str, *, full: bool = False, since: date | None = None, db=None
-    ) -> dict:
-        """维护拟合周/月K 表（market_data_qfq_*_fitted，由 qfq 日K 派生）。
-
-        **已停写保表（2026-09-16）**：不再挂日更钩子——该表自上线起无任何
-        生产消费方（在途 bar 展示已由 vendor 周/月K 当期 bar 承接，趋势值由
-        trend_rolling_daily 承接），历史数据保留供未来回测 PIT 场景使用，
-        需要时手工调用本方法或 scripts/backfill_fitted_period_bars.py 回填。
-
-        full=True：整段重建（除权因子变化 / qfq 自愈重写后，历史拟合行全部
-        可能过时）；否则只重建 since 所在周/月覆盖的拟合行。返回
-        {symbol, "1w": 行数, "1M": 行数}。
-        """
-        db = db or get_db()
-        symbol = str(symbol or "").strip().upper()
-        qfq = db.load_market_data(symbol, price_mode="qfq", period=PERIOD_DAILY)
-        out = {"symbol": symbol}
-        for period in (PERIOD_WEEKLY, PERIOD_MONTHLY):
-            source = qfq
-            if not full and since is not None and not qfq.empty:
-                # 只取受影响周期的日K：since 所在周期的日历起点
-                since_ts = pd.Timestamp(since)
-                floor = (
-                    since_ts.to_period("W-SUN").start_time
-                    if period == PERIOD_WEEKLY
-                    else since_ts.to_period("M").start_time
-                )
-                source = qfq[pd.to_datetime(qfq["time"], errors="coerce") >= floor]
-            fitted = fitted_period_rows(source, period)
-            if full:
-                out[period] = db.replace_fitted_period_bars(symbol, fitted, period)
-            else:
-                out[period] = db.save_fitted_period_bars(symbol, fitted, period)
-        return out
-
     @staticmethod
     def _rolling_trend_frame(daily: pd.DataFrame) -> pd.DataFrame:
         """qfq 日K → (time, w_trend, m_trend) 帧；预热期双 NaN 行由 DB 层拦截不落库。"""
@@ -642,9 +605,6 @@ class DataService:
             remat_status = remat.get("status")
             if remat_status == "ok" and factors_changed:
                 status = "updated"
-
-        # 拟合周/月K（*_fitted）已于 2026-09-16 停写保表：零生产消费方，
-        # 不再随日更维护，方法保留供手工回填（refresh_fitted_period_bars）。
 
         # 滚动周/月趋势值维护（trend_rolling_daily，由 qfq 日K 派生）：
         # 除权/自愈 → 整段重建；日K 增量 → 只补

@@ -10,10 +10,9 @@ SCHEMA_CORE = frozenset({
     "market_data_raw", "market_data_qfq",
     "market_data_raw_weekly", "market_data_qfq_weekly",
     "market_data_raw_monthly", "market_data_qfq_monthly",
-    "market_data_qfq_weekly_fitted", "market_data_qfq_monthly_fitted",
     "trend_rolling_daily", "ex_factors", "instrument_metadata", "stock_st_daily",
     "instrument_categories", "stock_industry", "etf_constituents",
-    "stock_category_archive", "job_runs", "data_versions", "app_config",
+    "job_runs", "data_versions", "app_config",
     "dashboard_snapshot", "trend_param_sets", "indicator_daily", "trend_daily",
 })
 
@@ -25,7 +24,6 @@ _STRATEGY_TABLES = frozenset({"portfolio_strategies", "portfolio_strategy_versio
 
 SCHEMA_PRODUCTION = SCHEMA_CORE | _ENGINE_TABLES | _STRATEGY_TABLES | frozenset({
     "rule_strategies", "users", "manual_trades", "sessions",
-    "batch_backtest_runs", "batch_backtest_cells", "batch_backtest_symbol_features",
     "portfolio_live_lists",
 })
 

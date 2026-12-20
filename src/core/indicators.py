@@ -12,8 +12,7 @@ Three distinct "bias" concepts coexist in this project — do not conflate:
 - ``bias``           (close - SMA(n)) / SMA(n)      arithmetic, SMA anchor
 - ``bias_atr_normed``(close - SMA(n)) / ATR(m)      volatility-normalized (rule_backtest)
 - ``e_bias``         ln(close) - EMA(ln close, n)   log-difference, EMA anchor
-(``survivorship_bias`` / ``bias_disclosures`` in batch_backtest_cells are
-survivorship disclosures, unrelated to any of the above.)
+Research survivorship disclosures are unrelated to these price indicators.
 
 Only price/volume-derived deterministic indicators belong here; anything
 stochastic or non-price-derived (e.g. random_uniform) must never be cached

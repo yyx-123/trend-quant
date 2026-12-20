@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
@@ -36,94 +35,6 @@ def _noisy_bars(n: int = 200) -> pd.DataFrame:
         "open": closes, "high": closes, "low": closes, "close": closes,
         "volume": np.full(n, 1e6), "amount": closes * 1e6,
     })
-
-
-def test_offline_backfill_helper_gates_noise():
-    """R13B-F1：离线 backfill 脚本必须过闸（行为级，取代原来的空钉）。
-
-    旧钉子只断言 `callable(助手)` 与一个**与脚本无关**的常量
-    （`DEGENERATE_SHARPE_ABS_LIMIT == 50.0`）→ 在完全无闸门的代码上也通过。
-    实测该助手对 70 根一字板给出 benchmark_sharpe = 28775.93。
-    """
-    import importlib.util
-    import sys
-    from pathlib import Path
-
-    scripts = Path(__file__).resolve().parents[2] / "scripts"
-    sys.path.insert(0, str(scripts))
-    spec = importlib.util.spec_from_file_location(
-        "backfill_batch_excess_metrics", scripts / "backfill_batch_excess_metrics.py"
-    )
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    sharpe, calmar = mod._benchmark_sharpe_calmar(
-        _monotone_bars(), initial_capital=100_000.0, lot_size=100
-    )
-    assert sharpe is None, "单调基准腿的噪声 Sharpe 不得写回 batch_backtest_cells"
-    assert calmar is not None, "calmar 不入闸"
-    ok_sharpe, _ = mod._benchmark_sharpe_calmar(
-        _noisy_bars(), initial_capital=100_000.0, lot_size=100
-    )
-    assert ok_sharpe is not None and abs(ok_sharpe) < 50, "合法基准腿必须保留"
-
-
-def test_cell_ratio_columns_are_gated_on_read_paths(test_db):
-    """R13B-F1（读取半）：格子级比值列的出口都必须清噪。
-
-    只清年度块会留下"同一行年度块 None、格子列 28775.93 裸奔"的自相矛盾
-    （backfill 脚本等旁路写入的正是这些列）。
-    """
-    from app.routers.batch_backtest import _parse_cell_blobs
-
-    batch = {
-        "batch_id": "B-r13", "name": "r13", "status": "completed",
-        "categories_json": "[]", "strategy_snapshot_json": "[]", "config_json": "{}",
-        "total_cells": 1,
-    }
-    assert test_db.create_batch_run_if_idle(batch) is True
-    noisy = {
-        "batch_id": "B-r13", "symbol": "X.SS", "strategy_id": "s1", "status": "ok",
-        "sharpe": 1.2, "sortino": 1.1, "calmar": 9.41,
-        "benchmark_sharpe": 28775.93, "excess_sharpe": 28774.73,
-        "benchmark_calmar": 8.0,
-        "excess_calmar": 1.4,
-        "annual_returns_json": json.dumps([{"year": 2024, "sharpe": 0.4}]),
-    }
-    # 直接走读取面：明细端点解析器
-    parsed = _parse_cell_blobs({**noisy})
-    assert parsed["benchmark_sharpe"] is None and parsed["excess_sharpe"] is None
-    assert parsed["sharpe"] == 1.2 and parsed["calmar"] == 9.41
-    assert parsed["annual_returns"][0]["sharpe"] == 0.4
-
-
-def test_compare_batches_does_not_difference_noise(test_db):
-    """R13B-F1：/api/compare 的 delta_sharpe 不得由噪声作差。"""
-    from rule_backtest.batch_service import compare_batches
-
-    for bid in ("B-r13-a", "B-r13-b"):
-        assert test_db.create_batch_run_if_idle({
-            "batch_id": bid, "name": bid, "status": "completed",
-            "categories_json": "[]", "strategy_snapshot_json": "[]", "config_json": "{}",
-            "total_cells": 1,
-        }) is True
-        # 建出来是 running；置 completed 才能再建下一个（单飞语义）
-        test_db.update_batch_run(bid, status="completed")
-    # sharpe 在 _COMPARE_METRICS 内 → delta_sharpe 会把噪声作差；标量列里
-    # 只有 sharpe/sortino（calmar 豁免）会被闸门清掉
-    for bid, sharpe in (("B-r13-a", 28775.93), ("B-r13-b", 0.5)):
-        test_db.insert_batch_cell({
-            "batch_id": bid, "symbol": "X.SS", "strategy_id": "s1", "status": "ok",
-            "sharpe": sharpe, "calmar": 2.0, "benchmark_sharpe": 1.1,
-            "excess_sharpe": 0.3,
-        })
-    out = compare_batches(test_db, "B-r13-a", "B-r13-b")
-    assert out["cell_diffs"], "两批次同标的应有对比行"
-    row = out["cell_diffs"][0]
-    assert row["base_sharpe"] is None, "噪声格子列不得进对比响应"
-    assert row["delta_sharpe"] is None, "不得用噪声作差"
-    assert row["alt_sharpe"] == 0.5, "合法值必须保留"
-    assert row["delta_calmar"] == 0.0, "calmar 不入闸，仍可作差"
 
 
 def test_cross_process_freeze_is_visible(tmp_path, monkeypatch):

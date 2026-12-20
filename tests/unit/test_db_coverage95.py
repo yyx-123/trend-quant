@@ -322,30 +322,6 @@ class TestIndicatorCaches:
         assert bulk[0]["symbol"] == "AAA.SS"
 
 
-class TestUpdateBatchRun:
-    def test_update_no_allowed_fields_noop(self, test_db) -> None:
-        # 无可更新字段时静默返回（db.py:1963）
-        test_db.update_batch_run("b1", nonexistent_field=1)
-        assert test_db.get_batch_run("b1") is None
-
-    def test_update_allowed_fields(self, test_db) -> None:
-        created = test_db.create_batch_run_if_idle(
-            {
-                "batch_id": "b1",
-                "name": "批1",
-                "categories_json": "[]",
-                "strategy_snapshot_json": "[]",
-                "config_json": "{}",
-                "total_cells": 4,
-            }
-        )
-        assert created is True
-        test_db.update_batch_run("b1", status="running", done_cells=2)
-        run = test_db.get_batch_run("b1")
-        assert run["status"] == "running"
-        assert run["done_cells"] == 2
-
-
 class TestRecordJobRunSafely:
     def test_swallows_db_failure(self, monkeypatch: pytest.MonkeyPatch, caplog) -> None:
         import logging

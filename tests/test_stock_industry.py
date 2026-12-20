@@ -523,24 +523,5 @@ class AddConstituentStockTest(unittest.TestCase):
         self.assertEqual(outcome["status"], "added")
         self.assertEqual(self.db.get_instrument_metadata("600519.SS")["name"], "600519.SS")
 
-
-class CategoryArchiveTest(unittest.TestCase):
-    def test_archive_insert_once(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Database(Path(tmp) / "test.db")
-            rows = [{"symbol": "600519.SS", "category_l2": "科技硬件", "category_l3": "半导体-设计"}]
-            self.assertEqual(db.archive_stock_categories(rows, "sw2021_2026_q3"), 1)
-            # 重复归档（ON CONFLICT DO NOTHING）不覆盖首次归档
-            db.archive_stock_categories(
-                [{"symbol": "600519.SS", "category_l2": "电子", "category_l3": "半导体"}],
-                "sw2021_2026_q3",
-            )
-            with db._connect() as conn:
-                row = conn.execute(
-                    "SELECT * FROM stock_category_archive WHERE symbol = '600519.SS'"
-                ).fetchone()
-            self.assertEqual(row["category_l2"], "科技硬件")
-
-
 if __name__ == "__main__":
     unittest.main()

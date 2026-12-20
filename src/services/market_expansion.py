@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Callable
 
 import pandas as pd
 
@@ -14,7 +14,6 @@ from core import env
 from core.paths import data_dir
 from core.symbols import from_vendor_symbol
 from data.storage.db import get_db
-
 
 DEFAULT_ETF_MIN_AMOUNT20 = 50_000_000
 DEFAULT_ETF_MIN_LISTING_DAYS = 120
@@ -102,7 +101,7 @@ def select_etf_symbols(
             "reason": reason,
             "existing_enabled": existing_enabled,
             "listing_age_days": listing_age,
-            "history_rows": int(len(tail)),
+            "history_rows": len(tail),
             "traded_days20": traded_days20,
             "amount20_mean": amount20,
         })
@@ -353,10 +352,9 @@ def purge_unmaintained_instruments(
         "market_data_raw": "symbol", "market_data_qfq": "symbol",
         "market_data_raw_weekly": "symbol", "market_data_qfq_weekly": "symbol",
         "market_data_raw_monthly": "symbol", "market_data_qfq_monthly": "symbol",
-        "market_data_qfq_weekly_fitted": "symbol", "market_data_qfq_monthly_fitted": "symbol",
         "ex_factors": "symbol", "trend_daily": "symbol", "indicator_daily": "symbol",
         "trend_rolling_daily": "symbol", "instrument_metadata": "symbol",
-        "stock_industry": "symbol", "stock_category_archive": "symbol",
+        "stock_industry": "symbol",
         "etf_constituents": "etf_symbol",
     }
     affected = {table: 0 for table in table_columns}

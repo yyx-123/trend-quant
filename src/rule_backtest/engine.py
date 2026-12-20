@@ -6,8 +6,8 @@ from datetime import date, datetime
 import pandas as pd
 
 from audit.app_logger import get_logger
-from rule_backtest.condition_engine import ConditionEngine
 from engine.profiles import min_buy_qty
+from rule_backtest.condition_engine import ConditionEngine
 from rule_backtest.metrics import (
     compute_annual_returns,
     compute_drawdown,
@@ -348,7 +348,7 @@ class SingleSymbolAllInBacktestEngine:
 
         分品种最小申报数量（R17A-F2）：旧栈原按 `lot_size`（默认 100）对齐且
         **看不到标的代码** → 科创板（688/689）会产出 100 股委托，而现实中单笔
-        申报须 ≥200 股（生产库 `batch_backtest_cells` 实测 336 笔此类"成交"）。
+        申报须 ≥200 股（历史旧批次曾实测 336 笔此类错误委托）。
         这里按 symbol 判定并把不可下的委托记为 `below_min_order`。
         """
         min_qty = min_buy_qty(symbol or "", asset_type=asset_type,

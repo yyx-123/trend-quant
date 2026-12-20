@@ -26,8 +26,6 @@ ALLOW_DYNAMIC_PREFIXES = (
     "mt-stop-",   # 止损卡族在 app-common.js 中拼接
     "subject-",   # 看板行动态渲染词根
     "index-",     # 看板卡片词根
-    "batch-status--",       # batch_backtest.html 按 run.status 拼接
-    "batch-status-cell--",  # batch_backtest.html 按 cell.status 拼接
 )
 
 _CLASS_DEF_RE = re.compile(r"\.(-?[a-zA-Z_][a-zA-Z0-9_-]*)")

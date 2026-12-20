@@ -73,9 +73,15 @@ def create_market_snapshot(source: Path, destination: Path, *, include_indicator
                 if not common:
                     raise RuntimeError(f"no common columns for snapshot table: {table}")
                 column_sql = ", ".join(f'"{name}"' for name in common)
+                select_columns = [
+                    f'COALESCE("{name}", \'L\')'
+                    if table == "instrument_metadata" and name == "list_status"
+                    else f'"{name}"'
+                    for name in common
+                ]
                 sql = (
                     f'INSERT INTO main."{table}" ({column_sql}) '
-                    f'SELECT {column_sql} FROM source."{table}"'
+                    f'SELECT {", ".join(select_columns)} FROM source."{table}"'
                 )
                 params: tuple = ()
                 if table == "app_config":
