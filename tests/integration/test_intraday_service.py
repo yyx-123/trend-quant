@@ -32,7 +32,9 @@ from data.intraday_service import (
 def _make_hist(n_days: int = 90) -> pd.DataFrame:
     """Generate synthetic daily OHLCV data."""
     rng = np.random.default_rng(42)
-    base = market_now().date() - pd.Timedelta(days=n_days - 1)
+    # 历史夹具必须严格截止昨天。原写法在工作日会把今天也写入，导致盘中
+    # has_persisted_today_bar=True，实时合成 bar 被跳过；周日运行则会假通过。
+    base = market_now().date() - pd.Timedelta(days=n_days)
     records = []
     price = 10.0
     for i in range(n_days):
@@ -77,6 +79,17 @@ def _default_cfg() -> dict:
         "w_bias_norm": 0.5, "w_slope_norm": 0.5,
         "w_vol": 0.3, "w_er": 0.7,
     }
+
+
+def test_history_fixture_never_contains_today_on_a_weekday(monkeypatch):
+    """固定到周一，防止测试再次依赖执行日期的周末偶然性。"""
+    now = MagicMock()
+    now.date.return_value = datetime(2026, 12, 21).date()
+    now.return_value = now
+    monkeypatch.setattr(f"{__name__}.market_now", now)
+    hist = _make_hist(90)
+    last_date = pd.to_datetime(hist["time"], errors="coerce").max().date()
+    assert last_date < datetime(2026, 12, 21).date()
 
 
 # ---------------------------------------------------------------------------
