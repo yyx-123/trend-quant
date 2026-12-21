@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -1785,11 +1785,6 @@ class Database:
             )
         return len(records)
 
-    def replace_instrument_categories(self, categories: list[dict[str, Any]]) -> int:
-        with self._connect() as conn:
-            conn.execute("DELETE FROM instrument_categories")
-        return self.save_instrument_categories(categories)
-
     def list_instrument_categories(self) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -2476,17 +2471,6 @@ class Database:
             for row in rows
         }
 
-    def clear_market_data(self, price_mode: str = "qfq", period: str = "1d") -> int:
-        table = self._market_table(price_mode, period)
-        with self._connect() as conn:
-            cur = conn.execute(f"DELETE FROM {table}")
-            self._bump_data_version_conn(conn, table)
-            self._market_symbols_cache.pop(table, None)
-            return int(cur.rowcount or 0)
-
-    # ------------------------------------------------------------------
-    # ex_factors（除权因子：raw 真源 + 本地物化 qfq 架构的因子存储）
-    # ------------------------------------------------------------------
     def save_ex_factors(self, symbol: str, factors, provider: str = "") -> None:
         """Upsert 一个标的的除权因子。factors: 可迭代的 (date-like, factor)。"""
         records: list[tuple] = []
@@ -2791,20 +2775,6 @@ class Database:
                 (str(key), text),
             )
 
-    def get_all_config(self) -> dict[str, Any]:
-        with self._connect() as conn:
-            rows = conn.execute("SELECT key, value FROM app_config").fetchall()
-        out: dict[str, Any] = {}
-        for row in rows:
-            try:
-                out[row["key"]] = json.loads(row["value"])
-            except (TypeError, json.JSONDecodeError):
-                out[row["key"]] = row["value"]
-        return out
-
-    # ------------------------------------------------------------------
-    # trend_param_sets / indicator_daily / trend_daily (precomputed caches)
-    # ------------------------------------------------------------------
     def get_param_set(self, param_set: str) -> dict | None:
         with self._connect() as conn:
             row = conn.execute(
@@ -3078,53 +3048,6 @@ class Database:
         with self._connect() as conn:
             row = conn.execute("SELECT MAX(formula_version) AS v FROM indicator_daily").fetchone()
         return int(row["v"]) if row and row["v"] is not None else None
-
-    def clear_indicator_caches(self) -> None:
-        with self._connect() as conn:
-            conn.execute("DELETE FROM indicator_daily")
-            conn.execute("DELETE FROM trend_daily")
-
-    def get_market_data_anchor(self) -> dict:
-        """Batch anchor: latest bar date + data version of the qfq table."""
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT MAX(time) AS anchor_date, MAX(updated_at) AS data_version"
-                " FROM market_data_qfq"
-            ).fetchone()
-        return {
-            "anchor_date": row["anchor_date"] if row else None,
-            "data_version": row["data_version"] if row else None,
-        }
-
-    def count_bars_by_symbol(
-        self,
-        price_mode: str = "qfq",
-        start: date | None = None,
-        end: date | None = None,
-        period: str = "1d",
-    ) -> dict[str, int]:
-        """Bar counts per symbol (single indexed GROUP BY) — batch ETA estimates.
-
-        start/end 限定统计窗口（按交易日计数，供窗口批次 ETA 使用）。
-        time 列为 'YYYY-MM-DD HH:MM:SS' 文本，end 补到当日末尾做闭区间比较。
-        """
-        table = self._market_table(price_mode, period)
-        clauses: list[str] = []
-        params: list[str] = []
-        if start is not None:
-            clauses.append("time >= ?")
-            params.append(start.isoformat())
-        if end is not None:
-            clauses.append("time <= ?")
-            params.append(end.isoformat() + " 23:59:59")
-        sql = f"SELECT symbol, COUNT(*) AS n FROM {table}"
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " GROUP BY symbol"
-        with self._connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
-        return {r["symbol"]: int(r["n"]) for r in rows}
-
 
 def init_db(
     db_path: str | Path | None = None, *, schema_profile: str = "legacy"

@@ -236,7 +236,7 @@ class RuleBacktestService:
             if progress_callback is not None:
                 day_offset = c_idx * days_per_strategy
 
-                def engine_progress(day_cur: int, day_total: int, *, _offset: int = day_offset) -> None:
+                def engine_progress(day_cur: int, _day_total: int, *, _offset: int = day_offset) -> None:
                     progress_callback(min(_offset + day_cur, total_days), total_days)
             else:
                 engine_progress = None

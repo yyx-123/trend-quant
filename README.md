@@ -74,7 +74,7 @@ sudo systemctl restart trend-quant.service
 1. `sudo bash scripts/deploy.sh`（/srv/trend-quant、专用非 root 用户 trendquant、frp 直连 8000 无 nginx；详见脚本头注释）；
 2. 编辑 `.env` 补全 `TICKFLOW_API_KEY` 与 `TREND_MCP_TOKENS`，并显式设置 `TREND_QUANT_RESEARCH_ENABLED=0`（缺失时部署脚本失败停止）；
 3. **登录**：内置管理员 `yyx` 随首次启动自动创建（引导密码读 env `TREND_QUANT_BOOTSTRAP_ADMIN_PASSWORD`，缺省为约定默认值，首次登录后请改密；已存在时不重置密码、仅确保 is_admin）；
-4. **类目种子**：`instrument_categories` 表在 src 内无种子来源——全新部署需先导入类目（`scripts/migrate_category_sw2021.py` 或从已有实例导出/导入），否则标的的新增/更新会因类目校验为空集而全部 400；
+4. **类目种子**：全新部署可在标的管理页创建和维护类目；已有实例可用 `scripts/export_industry_seed.py` 导出行业分类及 ETF 重仓股种子备份。该脚本只负责导出，不要再使用已退役的旧分类迁移脚本；
 5. 行情数据：启动后经「标的管理」批量回填，或从已有实例拷贝 `data/trend_quant.db`。
 
 ## 运维约定

@@ -83,12 +83,6 @@ class TestMarketSymbolsCache:
         test_db.save_market_data("NEW.SZ", self._df(), price_mode="qfq")
         assert "NEW.SZ" in test_db.list_market_symbols(price_mode="qfq")
 
-    def test_clear_invalidates_cache(self, test_db) -> None:
-        test_db.save_market_data("A.SS", self._df(), price_mode="qfq")
-        assert "A.SS" in test_db.list_market_symbols(price_mode="qfq")
-        test_db.clear_market_data(price_mode="qfq")
-        assert "A.SS" not in test_db.list_market_symbols(price_mode="qfq")
-
     def test_price_modes_cached_independently(self, test_db) -> None:
         test_db.save_market_data("Q.SS", self._df(), price_mode="qfq")
         test_db.save_market_data("R.SS", self._df(), price_mode="raw")
@@ -115,15 +109,6 @@ class TestInstrumentMetadata:
         cats = test_db.list_instrument_categories()
         assert len(cats) == 2
 
-    def test_replace_instrument_categories(self, test_db) -> None:
-        test_db.save_instrument_categories([{"path": "old", "level": 1, "name": "Old", "priority": 1}])
-        n = test_db.replace_instrument_categories([{"path": "new", "level": 1, "name": "New", "priority": 1}])
-        assert n == 1
-        cats = test_db.list_instrument_categories()
-        assert cats[0]["path"] == "new"
-
-
-class TestRuleStrategies:
     def test_save_and_list(self, test_db) -> None:
         strategy = {
             "schema_version": 1,
@@ -178,10 +163,3 @@ class TestAppConfig:
         test_db.set_config("k", {"v": 1})
         test_db.set_config("k", {"v": 2})
         assert test_db.get_config("k")["v"] == 2
-
-    def test_get_all_config(self, test_db) -> None:
-        test_db.set_config("a", {"x": 1})
-        test_db.set_config("b", {"y": 2})
-        all_cfg = test_db.get_all_config()
-        assert all_cfg["a"] == {"x": 1}
-        assert all_cfg["b"] == {"y": 2}

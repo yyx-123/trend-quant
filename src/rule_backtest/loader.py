@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 from audit.app_logger import get_logger
-from rule_backtest.validators import StrategyConfigValidator, ValidationResult
+from rule_backtest.validators import StrategyConfigValidator
 
 logger = get_logger(__name__)
 
@@ -138,9 +138,6 @@ class StrategyLoader:
                 path.unlink()
                 return {"id": strategy_id, "path": str(path), "storage": "yaml", "deleted": True}
         raise FileNotFoundError(f"rule strategy not found: {strategy_id}")
-
-    def validate_file(self, path: str | Path) -> ValidationResult:
-        return self.validator.validate_and_normalize(self._load_yaml(Path(path)))
 
     def _get_db(self) -> object | None:
         if not self.use_db:

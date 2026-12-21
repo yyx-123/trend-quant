@@ -46,7 +46,7 @@ LIVE_AS_OF_HOUR = 14  # 每日 14:00 前后产出清单（用户实盘习惯，�
 
 
 def rebuild_account_from_manual_trades(
-    db, *, user_id: int, initial_capital: float, panel, position_risk_module, ctx_builder=None
+    db, *, user_id: int, initial_capital: float, panel, position_risk_module
 ) -> Account:
     """manual_trades → Account（真实记账重建）。
 

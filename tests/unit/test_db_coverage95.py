@@ -247,15 +247,6 @@ class TestConfigStore:
         assert test_db.get_config("obj") == {"a": 1}
         assert test_db.get_config("missing", default="d") == "d"
 
-    def test_list_config_values(self, test_db) -> None:
-        test_db.set_config("k1", {"x": 1})
-        test_db.set_config("k2", "plain{")
-        values = test_db.get_all_config()
-        assert values["k1"] == {"x": 1}
-        assert values["k2"] == "plain{"
-
-
-class TestIndicatorCaches:
     def test_save_indicator_daily_empty_returns_zero(self, test_db) -> None:
         assert test_db.save_indicator_daily("AAA.SS", pd.DataFrame(), formula_version=1) == 0
 
@@ -280,9 +271,6 @@ class TestIndicatorCaches:
         assert "AAA.SS" in test_db.indicator_cache_symbols()
         assert test_db.indicator_global_version() == 1
 
-        test_db.clear_indicator_caches()
-        assert test_db.indicator_cache_symbols() == set()
-        assert test_db.indicator_global_version() is None
 
     def test_save_trend_daily_and_load_with_since(self, test_db) -> None:
         df = pd.DataFrame({

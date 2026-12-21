@@ -195,12 +195,6 @@ class DataService:
         self.market_store = MarketStore()
         self.raw_store = MarketStore(price_mode="raw")
 
-    def _ordered_providers(self):
-        for name in self.provider_priority:
-            provider = self.providers.get(name)
-            if provider is not None:
-                yield name, provider
-
     def fetch_daily_history(self, symbol: str, start: date, end: date, adjust: str = "qfq") -> pd.DataFrame:
         return self.fetch_history(symbol, start, end, adjust, period="1d")
 

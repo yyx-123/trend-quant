@@ -118,23 +118,12 @@ class TestPeriodMarketDataCRUD:
         assert len(loaded) == 1
         assert float(loaded.iloc[0]["close"]) == 6.0
 
-    def test_clear_and_versions(self, test_db) -> None:
+    def test_market_versions(self, test_db) -> None:
         test_db.save_market_data("DDD.SS", _frame([("2026-09-11", 5.0)]), period="1w")
         name = test_db.market_data_version_name("DDD.SS", "qfq", "1w")
         assert test_db.get_data_version(name) > 0
         assert test_db.get_data_version("market_data_qfq_weekly") > 0
-        assert test_db.clear_market_data(period="1w") == 1
-        assert test_db.load_market_data("DDD.SS", period="1w").empty
-
-    def test_count_bars_by_symbol_period(self, test_db) -> None:
-        test_db.save_market_data(
-            "EEE.SS", _frame([("2026-08-31", 1.0), ("2026-09-11", 2.0)]), period="1M"
-        )
-        assert test_db.count_bars_by_symbol(period="1M") == {"EEE.SS": 2}
-
-
-class TestSaveMany:
-    """批量写（日更 800+ 标的走这条路：单连接单事务，而非逐标的建连接）。"""
+        assert not test_db.load_market_data("DDD.SS", period="1w").empty
 
     def test_writes_all_symbols_in_one_transaction(self, test_db) -> None:
         items = [

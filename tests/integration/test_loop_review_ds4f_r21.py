@@ -238,8 +238,7 @@ _MACD_PROBE = {
 def test_slim_trade_metrics_match_engine_round_trips():
     """真引擎交叉核对：slim 成交明细的持有天数/最大浮盈必须与引擎自算的 round_trips 一致。
 
-    两条独立代码路径（`roundtrip_replay` 用 all_bars 下标 + highs 切片；标注用
-    daily_nav 下标 + kline candles）在真实引擎上给出同一组数字 → 口径确实落在
+    引擎回合计算与标注使用各自的日线索引/切片，并在真实引擎上给出同一组数字 → 口径落在
     回测自身的日线上，而**不是**屏幕 K 线（屏幕口径在月 K 下会给 2 而不是 31）。
     """
     import numpy as np
