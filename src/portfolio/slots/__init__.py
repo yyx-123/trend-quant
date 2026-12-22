@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from portfolio.registry import REGISTRY, ModuleRegistry
+from portfolio import condition_tree
 from portfolio.slots import (
     execution,
     portfolio_risk,
@@ -22,6 +23,7 @@ _registered = False
 def register_builtin_modules(registry: ModuleRegistry = REGISTRY) -> None:
     universe.register_universe_modules(registry)
     signal.register_signal_modules(registry)
+    condition_tree.register_condition_tree_modules(registry)
     rank.register_rank_modules(registry)
     sizing.register_sizing_modules(registry)
     portfolio_risk.register_portfolio_risk_modules(registry)

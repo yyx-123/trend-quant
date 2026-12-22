@@ -293,6 +293,12 @@ def generate_daily_list(
 
     modules = instantiate_modules(config, registry)
     signal_mod = modules.get("signal")
+    unsupported = getattr(signal_mod, "live_unsupported", [])
+    if unsupported:
+        raise RuntimeError(
+            "condition tree contains live-unsupported stateful leaves: "
+            + ", ".join(unsupported)
+        )
     if signal_mod is not None and hasattr(signal_mod, "prepare"):
         signal_mod.prepare(panel)
     if any(

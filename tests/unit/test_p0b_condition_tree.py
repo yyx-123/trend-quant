@@ -251,3 +251,52 @@ def test_real_tree_passes_future_tamper_module_gate(registry):
     }
     report = run_module_gate(lambda p: ConditionTreeSignal(p, registry), slot="signal", params=params)
     assert report["passed"], report
+
+
+@pytest.mark.integration
+def test_backtest_and_live_use_same_condition_tree_scan_path(test_db, registry):
+    import pandas as pd
+
+    from portfolio import library
+    from portfolio.backtester import run_backtest
+    from portfolio.live import generate_daily_list
+
+    days = pd.bdate_range("2023-01-02", periods=40)
+    close = np.full(len(days), 10.0)
+    frame = pd.DataFrame({
+        "time": days, "open": close, "high": close, "low": close, "close": close,
+        "volume": np.full(len(days), 1e6), "amount": np.full(len(days), 1e7),
+    })
+    for mode in ("qfq", "raw"):
+        test_db.save_market_data("M00.SS", frame, price_mode=mode)
+    test_db.save_instrument_metadata([{
+        "symbol": "M00.SS", "name": "M00", "enabled": 1, "asset_type": "etf",
+    }])
+    cfg = parse_strategy_config({
+        "name": "tree-parity",
+        "universe": {"module": "static_list@1", "params": {"symbols": ["M00.SS"]}},
+        "signal": {"module": "condition_tree@1", "params": {
+            "entry_tree": node("and", leaf("entry-a", enabled=True), leaf("entry-b", enabled=True)),
+            "exit_tree": leaf("exit", kind="exit"),
+        }},
+        "rank": {"module": "by_freshness@1", "params": {}},
+        "sizing": {"module": "fixed_slots@1", "params": {"slots": 1}},
+        "portfolio_risk": [],
+        "position_risk": {"module": "none@1", "params": {}},
+        "execution": {"module": "tail_session@1", "params": {
+            "slippage_base": 0.0, "slippage_tail": 0.0,
+        }},
+    }, registry)
+    day = days[-1].date()
+    result = run_backtest(
+        test_db, config=cfg, registry=registry, start=day, end=day, store=False,
+    )
+    assert [t["symbol"] for t in result["trades"] if t["side"] == "buy"] == ["M00.SS"]
+
+    library.ensure_strategy(test_db, "tree-parity")
+    version = library.add_version(test_db, "tree-parity", cfg)
+    target = generate_daily_list(
+        test_db, strategy_version_id=version["id"], user_id=1,
+        as_of=datetime.combine(day, time(14)), registry=registry,
+    )
+    assert [item["symbol"] for item in target["buys"]] == ["M00.SS"]

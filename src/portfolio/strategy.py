@@ -121,6 +121,13 @@ def _validate_binding(
         return SlotBinding(module=None, params={})
     params, param_errors = validate_params(spec.params_schema, raw.get("params"))
     errors.extend(f"{slot}: {e}" for e in param_errors)
+    if slot == "signal" and name == "condition_tree" and not param_errors:
+        from portfolio.condition_tree import ConditionTreeSignal
+
+        try:
+            ConditionTreeSignal(params, registry)
+        except (TypeError, ValueError) as exc:
+            errors.append(f"{slot}: condition_tree: {exc}")
     # 元模块嵌套有界（详设 §5.2.8）：any_of/all_of 的成员不得再是元模块
     if name in META_MODULES:
         members = (raw.get("params") or {}).get("members") or []

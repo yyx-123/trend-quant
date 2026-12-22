@@ -117,6 +117,10 @@ def test_every_builtin_module_deterministic(registry):
                 inst = spec.factory({"members": [{"module": "hard_stop@1"}]})
             else:
                 continue
+        elif spec.name == "condition_tree":
+            inst = spec.factory({"entry_tree": {
+                "module": "always_entry@1", "scope": "symbol", "params": {},
+            }})
         else:
             inst = spec.factory({})
         if hasattr(inst, "prepare"):

@@ -108,6 +108,26 @@ def _needed_atr_periods(config: StrategyConfig) -> set[int]:
         for item in params.get("members") or []:  # 元模块成员
             if isinstance(item, dict) and "atr_period" in (item.get("params") or {}):
                 periods.add(int(item["params"]["atr_period"]))
+
+        def collect(value, seen=None):
+            if seen is None:
+                seen = set()
+            if isinstance(value, (dict, list, tuple)):
+                identity = id(value)
+                if identity in seen:
+                    return
+                seen.add(identity)
+            if isinstance(value, dict):
+                nested = value.get("params")
+                if isinstance(nested, dict) and "atr_period" in nested:
+                    periods.add(int(nested["atr_period"]))
+                for child in value.values():
+                    collect(child, seen)
+            elif isinstance(value, (list, tuple)):
+                for child in value:
+                    collect(child, seen)
+
+        collect(params)
     return periods
 
 
