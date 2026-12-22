@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 from chinese_calendar import is_workday
@@ -163,6 +164,35 @@ def next_trading_day(day: date | None = None) -> date:
             return cursor
         cursor += timedelta(days=1)
     return cursor
+
+
+def _coerce_day(value) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return date.fromisoformat(str(value)[:10])
+
+
+@lru_cache(maxsize=8192)
+def _trading_day_distance(start: date, end: date) -> int:
+    distance = 0
+    cursor = start + timedelta(days=1)
+    while cursor <= end:
+        if is_trading_day(cursor):
+            distance += 1
+        cursor += timedelta(days=1)
+    return distance
+
+
+def trading_day_distance(start, end) -> int:
+    """卖出日为 0；之后每经过一个交易日加 1，周末与节假日不计。"""
+    start_day, end_day = _coerce_day(start), _coerce_day(end)
+    if end_day < start_day:
+        raise ValueError(f"end date {end_day} precedes start date {start_day}")
+    if start_day == end_day:
+        return 0
+    return _trading_day_distance(start_day, end_day)
 
 
 def calendar_data_status() -> dict:

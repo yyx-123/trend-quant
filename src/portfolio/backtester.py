@@ -21,6 +21,7 @@ for t in trading_days(start, end):
 from __future__ import annotations
 
 from datetime import date, datetime, time
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -354,6 +355,7 @@ def run_backtest(
             _unfilled_keys: set = set()
             gate_log: list[dict] = []
             pending_exits: dict[str, ExitOrderIntent] = {}
+            last_exit_dates: dict[str, date] = {}
             ffilled_close = panel.data["close"].copy()  # 前向填充供停牌标的估值
             _ffill_inplace(ffilled_close)
         except Exception as exc:
@@ -383,6 +385,7 @@ def run_backtest(
                     history=nav_rows,
                     gate_log=gate_log,
                     extras={"atr": dict(atr_panels)},
+                    last_exit_dates=MappingProxyType(last_exit_dates),
                 )
 
                 # 共享决策路径（与实盘运行器同一条代码路径，详设 §5.7）：
@@ -417,6 +420,10 @@ def run_backtest(
                     if result.status == "filled":
                         exited_today.add(symbol)
                         pending_exits.pop(symbol, None)
+                        fill_day = result.fill.fill_date
+                        previous = last_exit_dates.get(symbol)
+                        if previous is None or fill_day > previous:
+                            last_exit_dates[symbol] = fill_day
                     elif result.status == "unfilled":
                         pending_exits[symbol] = intent
 

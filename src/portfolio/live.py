@@ -119,6 +119,37 @@ def rebuild_account_from_manual_trades(
     return account
 
 
+def rebuild_last_exit_dates(trades, *, as_of=None):
+    """从全部 closed manual_trades 重建每标的最新实际卖出日；坏日期 fail closed。"""
+    from types import MappingProxyType
+
+    latest: dict[str, date] = {}
+    as_of_day = pd.Timestamp(as_of).date() if as_of is not None else None
+    for trade in trades:
+        if trade.get("status") != "closed":
+            continue
+        symbol = str(trade.get("symbol") or "").strip().upper()
+        raw = trade.get("sell_date")
+        if not symbol or raw is None or not str(raw).strip():
+            raise ValueError(f"closed manual trade has invalid sell_date: {raw!r}")
+        try:
+            sell_day = pd.Timestamp(str(raw)[:10]).date()
+            if pd.Timestamp(str(raw)[:10]).strftime("%Y-%m-%d") != str(raw)[:10]:
+                raise ValueError("invalid date")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"closed manual trade has invalid sell_date: {raw!r}") from exc
+        if as_of_day is not None and sell_day > as_of_day:
+            raise ValueError(f"closed manual trade sell_date is after as_of: {raw!r}")
+        previous = latest.get(symbol)
+        if previous is None or sell_day > previous:
+            latest[symbol] = sell_day
+    return MappingProxyType(latest)
+
+
+def last_exit_dates_from_manual_trades(db, user_id: int, *, as_of=None):
+    return rebuild_last_exit_dates(db.list_manual_trades(user_id), as_of=as_of)
+
+
 def _rebuild_stop_state(module, panel, symbol: str, buy_date: date, entry_price: float):
     """用面板数据重建止损状态（实盘持仓的入场信息来自 manual_trades）。
 
@@ -338,6 +369,7 @@ def generate_daily_list(
         data_version=gateway.data_version("qfq"),
         gate_log=[],
         extras={"atr": atr_panels},
+        last_exit_dates=last_exit_dates_from_manual_trades(db, user_id, as_of=as_of),
     )
     ctx.params["_meta_map"] = meta_map
 
@@ -372,6 +404,7 @@ def generate_daily_list(
         date=day, as_of=as_of, gateway=bound, panel=PanelView(panel, t_idx),
         account=shadow_view, data_version=ctx.data_version,
         gate_log=ctx.gate_log, extras=ctx.extras,
+        last_exit_dates=ctx.last_exit_dates,
     )
     shadow_ctx.params.update(ctx.params)
 

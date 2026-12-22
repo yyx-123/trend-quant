@@ -14,7 +14,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import TYPE_CHECKING
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Mapping
 
 import numpy as np
 
@@ -160,6 +161,9 @@ class DayContext:
     history: list = field(default_factory=list)  # 截至昨日的日结记录（engine_daily_nav 行形；回测器传 live list，日内读时当日未 append）
     gate_log: list = field(default_factory=list)  # 风控拦截记录（run 日志）
     extras: dict = field(default_factory=dict)    # 回测器预计算矩阵（如 atr 面板）
+    last_exit_dates: Mapping[str, date] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
     @property
     def run_seed(self) -> int:

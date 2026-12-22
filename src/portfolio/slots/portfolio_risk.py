@@ -317,6 +317,34 @@ class DrawdownThrottleGate:
         ]
 
 
+class ReentryCooldownGate:
+    """账户级、所有退出原因共用的实际成交日冷却；不从 pending 自行学习。"""
+
+    def __init__(self, params: dict) -> None:
+        self.days = int(params.get("days", params.get("n", 1)))
+
+    def admit(self, ctx, intents, pending_exits):
+        from core.calendar import trading_day_distance
+
+        out = []
+        for intent in intents:
+            exit_day = ctx.last_exit_dates.get(intent.symbol)
+            if exit_day is None:
+                out.append(intent)
+                continue
+            distance = trading_day_distance(exit_day, ctx.date)
+            if distance < self.days:
+                ctx.gate_log.append({
+                    "date": ctx.date.isoformat(), "gate": "reentry_cooldown",
+                    "symbol": intent.symbol,
+                    "reason": f"trading_day_distance {distance} < cooldown {self.days}",
+                    "last_exit_date": exit_day.isoformat(), "distance": distance,
+                })
+            else:
+                out.append(intent)
+        return out
+
+
 def register_portfolio_risk_modules(registry=REGISTRY) -> None:
     registry.register(ModuleSpec(
         slot="portfolio_risk", name="slot_limit", version=1, factory=SlotLimitGate,
@@ -368,4 +396,12 @@ def register_portfolio_risk_modules(registry=REGISTRY) -> None:
             "action": {"type": "string", "default": "halt_new", "choices": ["halt_new", "halve_risk"]},
         },
         description="回撤节流",
+    ))
+    registry.register(ModuleSpec(
+        slot="portfolio_risk", name="reentry_cooldown", version=2,
+        factory=ReentryCooldownGate,
+        params_schema={
+            "days": {"type": "integer", "default": 1, "min": 0, "max": 500},
+        },
+        description="实际卖出成交后的 N 个交易日冷却（账户级、所有退出原因共用）",
     ))

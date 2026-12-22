@@ -29,9 +29,9 @@ def test_trading_day_distance_weekend_and_long_holiday():
     assert trading_day_distance(date(2024, 1, 5), date(2024, 1, 5)) == 0
     assert trading_day_distance(date(2024, 1, 5), date(2024, 1, 6)) == 0
     assert trading_day_distance(date(2024, 1, 5), date(2024, 1, 8)) == 1
-    # 春节长假：2/8 卖出后，2/19 是第一个后续交易日。
-    assert trading_day_distance(date(2024, 2, 8), date(2024, 2, 18)) == 0
-    assert trading_day_distance(date(2024, 2, 8), date(2024, 2, 19)) == 1
+    # 国庆长假：9/30 卖出后，10/8 是第一个后续交易日。
+    assert trading_day_distance(date(2024, 9, 30), date(2024, 10, 7)) == 0
+    assert trading_day_distance(date(2024, 9, 30), date(2024, 10, 8)) == 1
     with pytest.raises(ValueError):
         trading_day_distance(date(2024, 1, 8), date(2024, 1, 5))
 
