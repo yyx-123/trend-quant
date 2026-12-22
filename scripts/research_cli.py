@@ -21,8 +21,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+READ_ONLY_COMMANDS = frozenset({
+    "topics", "modules", "library", "ledger", "status", "get-experiment",
+    "coverage", "review-input", "legacy-links",
+})
 
-def _service(db_path=None, market_db_path=None, topics_dir=None):
+
+def _service(db_path=None, market_db_path=None, topics_dir=None, *, readonly=False):
     from dotenv import load_dotenv
 
     from core import env
@@ -58,8 +63,9 @@ def _service(db_path=None, market_db_path=None, topics_dir=None):
     if not market_path.exists():
         raise FileNotFoundError(f"research market database not found: {market_path}")
 
-    db = Database(research_path, schema_profile="research")
-    initialize_research_id_seq(db)
+    db = Database(research_path, schema_profile="research", readonly=readonly)
+    if not readonly:
+        initialize_research_id_seq(db)
     market_db = Database(
         market_path,
         schema_profile="market_snapshot",
@@ -69,7 +75,8 @@ def _service(db_path=None, market_db_path=None, topics_dir=None):
     registry = fresh_registry()
     register_builtin_modules(registry)
     load_reviewed_modules(db, registry)
-    seed_research_library(db, registry)
+    if not readonly:
+        seed_research_library(db, registry)
     if topics_dir is not None:
         materialize_dir = resolve_project_path(topics_dir)
     elif env.research_topics_dir_override():
@@ -93,6 +100,22 @@ def _json_arg(text: str, label: str, *, expected=dict):
     return value
 
 
+def _emit_json(payload, out=None):
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    if not out:
+        print(text)
+        return
+    path = Path(out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".gz":
+        import gzip
+
+        path.write_bytes(gzip.compress(text.encode("utf-8")))
+    else:
+        path.write_text(text, encoding="utf-8")
+    print(json.dumps({"ok": True, "out": str(path)}, ensure_ascii=False))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="research-cli")
     # --db 仅用于独立 Research SQLite；Production 默认库在构造前拒绝。
@@ -114,6 +137,8 @@ def main() -> int:
     sub.add_parser("library", help="列出本地策略线与版本")
     p = sub.add_parser("get-experiment", help="读取实验详情、spec 与 verdict")
     p.add_argument("experiment_id")
+    p.add_argument("--full", action="store_true")
+    p.add_argument("--out", default=None)
     p = sub.add_parser("status", help="读取实验运行与判定状态")
     p.add_argument("experiment_id")
     p = sub.add_parser("propose-topic")
@@ -153,6 +178,8 @@ def main() -> int:
     p = sub.add_parser("review-input")
     p.add_argument("--topic", required=True)
     p.add_argument("--protocol", required=True)
+    p.add_argument("--full", action="store_true")
+    p.add_argument("--out", default=None)
 
     p = sub.add_parser("record-review")
     p.add_argument("--topic", required=True)
@@ -161,6 +188,8 @@ def main() -> int:
     p.add_argument("--assessment", required=True, help="ReviewAssessment JSON")
     p.add_argument("--reviewer-model", required=True)
     p.add_argument("--skill-git-hash", default="")
+    p.add_argument("--input-hash", default=None)
+    p.add_argument("--evidence-receipts", default="[]", help="真实服务回执 JSON 数组")
 
     p = sub.add_parser("propose-experiment")
     p.add_argument("--topic", required=True)
@@ -220,14 +249,20 @@ def main() -> int:
                    help="计划课题关题时必须显式给出结论边界")
 
     args = parser.parse_args()
+    readonly = args.cmd in READ_ONLY_COMMANDS
+    if readonly and getattr(args, "new_ai_session", None):
+        print(json.dumps({"ok": False, "error": "--new-ai-session is forbidden for read-only commands"}))
+        return 1
     try:
-        service = _service(args.db, args.market_db, args.topics_dir)
+        service = _service(args.db, args.market_db, args.topics_dir, readonly=readonly)
     except Exception as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 1
     # 会话解析（T001/N2）：--new-ai-session 注册新 ai 会话 > --session 指定
     # 已有会话（不存在即拒）> 缺省 default human。
-    if getattr(args, "new_ai_session", None):
+    if readonly:
+        session = None
+    elif getattr(args, "new_ai_session", None):
         session = service.register_session("ai", label=args.new_ai_session, channel="cli")
     elif getattr(args, "session", None):
         from research import sessions as research_sessions
@@ -251,14 +286,22 @@ def main() -> int:
         }, ensure_ascii=False))
         return 0
     if args.cmd == "get-experiment":
-        detail = service.get_experiment(args.experiment_id)
+        if args.full:
+            detail = service.get_experiment(args.experiment_id)
+        else:
+            from research.evidence_service import EvidenceService
+
+            try:
+                detail = EvidenceService(service.db).project_experiment(args.experiment_id)
+            except ValueError:
+                detail = None
         if detail is None:
             print(json.dumps({
                 "ok": False, "error": f"experiment not found: {args.experiment_id}",
                 "experiment": None,
             }, ensure_ascii=False))
             return 1
-        print(json.dumps({"ok": True, "experiment": detail}, ensure_ascii=False))
+        _emit_json({"ok": True, "experiment": detail}, args.out)
         return 0
     if args.cmd == "status":
         try:
@@ -341,11 +384,13 @@ def main() -> int:
         return 0
     if args.cmd == "review-input":
         try:
-            payload = service.build_review_input(topic_id=args.topic, protocol_id=args.protocol)
+            payload = service.build_review_input(
+                topic_id=args.topic, protocol_id=args.protocol, full=args.full,
+            )
         except Exception as exc:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             return 1
-        print(json.dumps(payload, ensure_ascii=False))
+        _emit_json(payload, args.out)
         return 0
     if args.cmd == "record-review":
         try:
@@ -354,6 +399,10 @@ def main() -> int:
                 protocol_id=args.protocol, input_experiment_ids=args.experiments,
                 reviewer_model=args.reviewer_model, skill_git_hash=args.skill_git_hash,
                 assessment=_json_arg(args.assessment, "--assessment"),
+                input_hash=args.input_hash,
+                evidence_receipts=_json_arg(
+                    args.evidence_receipts, "--evidence-receipts", expected=list,
+                ),
             )
         except Exception as exc:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))

@@ -20,7 +20,11 @@ ROOT = Path(__file__).resolve().parents[2]
 def _run(db_path, *args, human=False):
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
-    session_args = [] if human else ["--new-ai-session", "cli-exploration-test"]
+    readonly = args and args[0] in {
+        "topics", "modules", "library", "ledger", "status", "get-experiment",
+        "coverage", "review-input", "legacy-links",
+    }
+    session_args = [] if human or readonly else ["--new-ai-session", "cli-exploration-test"]
     return subprocess.run(
         [sys.executable, "scripts/research_cli.py", "--db", str(db_path),
          *session_args, *args],

@@ -31,7 +31,8 @@ SCHEMA_RESEARCH = _ENGINE_TABLES | _STRATEGY_TABLES | frozenset({
     "app_config", "research_sessions", "research_id_seq", "research_topics",
     "research_experiments", "research_runs", "research_verdicts",
     "research_charters", "research_batch_protocols", "research_protocol_cells",
-    "research_experiment_protocol_links", "research_reviews", "research_legacy_links",
+    "research_experiment_protocol_links", "research_reviews", "research_review_inputs",
+    "research_evidence_access", "research_legacy_links",
     "holdout_tokens", "module_drafts",
 })
 

@@ -142,9 +142,9 @@ def test_default_review_projection_omits_historical_large_objects(test_db):
         ), spec
 
     old_protocol, old_spec = make_protocol()
-    new_protocol, new_spec = make_protocol(old_protocol["id"], "er_10")
     experiments = []
-    for protocol, spec in ((old_protocol, old_spec), (new_protocol, new_spec)):
+
+    def complete_experiment(protocol, spec):
         exp = service.propose_experiment(
             session_id=session["session_id"], title=spec["metric"], topic_id=topic["id"],
             evaluation_module="distribution@1", spec=spec,
@@ -164,6 +164,10 @@ def test_default_review_projection_omits_historical_large_objects(test_db):
             reasoning="测试证据投影", session_id=session["session_id"],
         )
         experiments.append(exp)
+
+    complete_experiment(old_protocol, old_spec)
+    new_protocol, new_spec = make_protocol(old_protocol["id"], "er_10")
+    complete_experiment(new_protocol, new_spec)
 
     pack = service.build_review_input(topic_id=topic["id"], protocol_id=new_protocol["id"])
     assert pack["input_hash"]
@@ -200,7 +204,7 @@ def test_default_review_projection_omits_historical_large_objects(test_db):
     assert recorded["input_hash"] == pack["input_hash"]
     with test_db.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM research_evidence_access").fetchone()[0] == 1
-    with pytest.raises(ValueError, match="receipt|hash|evidence"):
+    with pytest.raises(ValueError, match="receipt|hash|evidence|experiment"):
         service.record_review(
             session_id=session["session_id"], topic_id=topic["id"], protocol_id=new_protocol["id"],
             input_experiment_ids=[experiments[1]["id"]], reviewer_model="reviewer",

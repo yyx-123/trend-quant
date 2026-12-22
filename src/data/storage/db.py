@@ -514,6 +514,45 @@ CREATE TABLE IF NOT EXISTS research_reviews (
 );
 CREATE INDEX IF NOT EXISTS idx_research_reviews_topic ON research_reviews(topic_id, id);
 
+CREATE TABLE IF NOT EXISTS research_review_inputs (
+    review_id TEXT PRIMARY KEY REFERENCES research_reviews(id),
+    input_hash TEXT NOT NULL,
+    projection_version TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS research_evidence_access (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id TEXT NOT NULL REFERENCES research_reviews(id),
+    experiment_id TEXT,
+    run_id TEXT,
+    section TEXT NOT NULL,
+    cursor TEXT,
+    receipt_json TEXT NOT NULL,
+    source_evidence_hash TEXT NOT NULL,
+    returned_content_hash TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    issued_at TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_research_evidence_access_review
+    ON research_evidence_access(review_id,id);
+DROP TRIGGER IF EXISTS trg_research_review_inputs_no_update;
+CREATE TRIGGER trg_research_review_inputs_no_update
+BEFORE UPDATE ON research_review_inputs
+BEGIN SELECT RAISE(ABORT, 'research_review_inputs is append-only'); END;
+DROP TRIGGER IF EXISTS trg_research_review_inputs_no_delete;
+CREATE TRIGGER trg_research_review_inputs_no_delete
+BEFORE DELETE ON research_review_inputs
+BEGIN SELECT RAISE(ABORT, 'research_review_inputs is append-only'); END;
+DROP TRIGGER IF EXISTS trg_research_evidence_access_no_update;
+CREATE TRIGGER trg_research_evidence_access_no_update
+BEFORE UPDATE ON research_evidence_access
+BEGIN SELECT RAISE(ABORT, 'research_evidence_access is append-only'); END;
+DROP TRIGGER IF EXISTS trg_research_evidence_access_no_delete;
+CREATE TRIGGER trg_research_evidence_access_no_delete
+BEFORE DELETE ON research_evidence_access
+BEGIN SELECT RAISE(ABORT, 'research_evidence_access is append-only'); END;
+
 CREATE TABLE IF NOT EXISTS research_legacy_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     topic_id TEXT REFERENCES research_topics(id),

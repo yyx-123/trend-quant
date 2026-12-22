@@ -108,16 +108,28 @@ def _materialize_exploration_files(db, topic_id: str, topic_dir: Path) -> None:
         return
     from research import coverage, plans, review
 
+    charters = plans.list_charters(db, topic_id=topic_id)
+    protocols = plans.list_protocols(db, topic_id=topic_id)
+    superseded_charters = {row.get("supersedes") for row in charters if row.get("supersedes")}
+    superseded_protocols = {row.get("supersedes") for row in protocols if row.get("supersedes")}
     plan_payload = {
-        "charters": plans.list_charters(db, topic_id=topic_id),
-        "protocols": plans.list_protocols(db, topic_id=topic_id),
+        "charters": [row for row in charters if row["id"] not in superseded_charters],
+        "protocols": [row for row in protocols if row["id"] not in superseded_protocols],
+        "superseded_charters": [
+            {"id": row["id"], "version": row["version"], "supersedes": row.get("supersedes")}
+            for row in charters if row["id"] in superseded_charters
+        ],
+        "superseded_protocols": [
+            {"id": row["id"], "version": row["version"], "supersedes": row.get("supersedes")}
+            for row in protocols if row["id"] in superseded_protocols
+        ],
     }
     (topic_dir / "PLAN.md").write_text(
         "# Research Charter / Batch Protocol\n\n```json\n"
         + json.dumps(plan_payload, ensure_ascii=False, indent=2) + "\n```\n",
         encoding="utf-8",
     )
-    coverage_payload = coverage.build_topic_coverage(db, topic_id)
+    coverage_payload = coverage.build_topic_coverage(db, topic_id, projection="summary")
     (topic_dir / "COVERAGE.md").write_text(
         "# Coverage（由 DB 重建，勿手改）\n\n```json\n"
         + json.dumps(coverage_payload, ensure_ascii=False, indent=2) + "\n```\n",

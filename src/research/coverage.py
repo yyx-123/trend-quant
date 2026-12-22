@@ -157,7 +157,7 @@ def _verdict_summary(experiments: Iterable[Row]) -> dict[str, int]:
     }
 
 
-def build_topic_coverage(db: Database, topic_id: str) -> Projection:
+def build_topic_coverage(db: Database, topic_id: str, projection: str = "full") -> Projection:
     """从 SQLite 台账只读重建课题覆盖。
 
     planned_cells 通过 charter -> protocol -> cell 归属课题，因而没有实验的
@@ -372,6 +372,27 @@ def build_topic_coverage(db: Database, topic_id: str) -> Projection:
         },
     }
     result["summary"]["bounded_coverage_ok"] = bounded_coverage_ok(result)
+    if projection == "summary":
+        for experiment in result["experiments"]:
+            latest = experiment.get("verdict") or {}
+            evidence = latest.get("evidence") or {}
+            experiment["verdict"] = {
+                "suggested_verdict": latest.get("suggested_verdict"),
+                "final_verdict": latest.get("final_verdict"),
+                "performance_grade": evidence.get("performance_grade", "unknown"),
+                "experiment_summary": evidence.get("experiment_summary"),
+                "actual_positions": evidence.get("actual_positions"),
+                "warnings": list(latest.get("warnings") or [])[:20],
+            }
+            for key in ("diff", "base", "universe", "window"):
+                experiment.pop(key, None)
+        for cell in result["planned_cells"]:
+            if cell.get("superseded"):
+                cell.pop("planned_spec", None)
+                cell.pop("dimensions", None)
+        result["projection_version"] = "coverage.summary.v1"
+    elif projection != "full":
+        raise ValueError(f"unknown coverage projection: {projection}")
     return result
 
 

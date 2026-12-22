@@ -100,6 +100,8 @@ def record_review(
     reviewer_model: str,
     skill_git_hash: str,
     assessment: dict,
+    input_hash: str = "",
+    evidence_receipts: list[dict] | None = None,
 ) -> dict:
     """校验并追加一条研究评审，返回完整行（含解码后的 JSON 字段）。
 
@@ -112,6 +114,18 @@ def record_review(
     experiment_ids = _string_list(
         input_experiment_ids, field="input_experiment_ids"
     )
+    from research.evidence_service import EvidenceService, PROJECTION_VERSION, content_hash
+
+    receipts = list(evidence_receipts or [])
+    evidence_service = EvidenceService(db)
+    for receipt in receipts:
+        evidence_service.verify_receipt(receipt)
+        if receipt.get("experiment_id") not in experiment_ids:
+            raise ValueError("evidence receipt experiment was not declared as review input")
+    input_hash = input_hash or content_hash({
+        "topic_id": topic_id, "protocol_id": protocol_id,
+        "experiment_ids": experiment_ids, "assessment": assessment,
+    })
 
     with db.connect() as conn:
         topic = conn.execute(
@@ -184,6 +198,24 @@ def record_review(
                 dumps(validated["next_action"]),
             ),
         )
+        conn.execute(
+            """INSERT INTO research_review_inputs(review_id,input_hash,projection_version)
+               VALUES (?,?,?)""",
+            (review_id, input_hash, PROJECTION_VERSION),
+        )
+        for receipt in receipts:
+            conn.execute(
+                """INSERT INTO research_evidence_access
+                   (review_id,experiment_id,run_id,section,cursor,receipt_json,
+                    source_evidence_hash,returned_content_hash,request_hash,issued_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    review_id, receipt.get("experiment_id"), receipt.get("run_id"),
+                    receipt.get("section"), receipt.get("cursor"), dumps(receipt),
+                    receipt.get("source_evidence_hash"), receipt.get("returned_content_hash"),
+                    receipt.get("request_hash"), receipt.get("issued_at"),
+                ),
+            )
 
     return get_review(db, review_id)
 
@@ -194,7 +226,19 @@ def get_review(db, review_id: str) -> dict | None:
         row = conn.execute(
             "SELECT * FROM research_reviews WHERE id = ?", (review_id,)
         ).fetchone()
-    return _decode(row_to_dict(row))
+    decoded = _decode(row_to_dict(row))
+    if decoded is not None:
+        with db.connect() as conn:
+            input_row = conn.execute(
+                "SELECT * FROM research_review_inputs WHERE review_id=?", (review_id,)
+            ).fetchone()
+            receipts = conn.execute(
+                "SELECT receipt_json FROM research_evidence_access WHERE review_id=? ORDER BY id",
+                (review_id,),
+            ).fetchall()
+        decoded["input_hash"] = input_row["input_hash"] if input_row else ""
+        decoded["evidence_receipts"] = [loads(row["receipt_json"], {}) for row in receipts]
+    return decoded
 
 
 def list_reviews(db, topic_id: str) -> list[dict]:
@@ -204,7 +248,7 @@ def list_reviews(db, topic_id: str) -> list[dict]:
             "SELECT * FROM research_reviews WHERE topic_id = ? ORDER BY id",
             (topic_id,),
         ).fetchall()
-    return [_decode(row) for row in rows_to_dicts(rows)]
+    return [get_review(db, row["id"]) for row in rows_to_dicts(rows)]
 
 
 def _decode(row: dict | None) -> dict | None:

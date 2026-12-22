@@ -140,7 +140,7 @@ def conclude_topic(
                 )
         from research import coverage as coverage_mod
 
-        coverage = coverage_mod.build_topic_coverage(db, topic_id)
+        coverage = coverage_mod.build_topic_coverage(db, topic_id, projection="summary")
         if claim_scope == "bounded" and not coverage_mod.bounded_coverage_ok(coverage):
             raise TopicError(
                 "bounded conclusion requires every required cell to have a non-reproduction "
@@ -149,6 +149,7 @@ def conclude_topic(
         summary["research_scope"] = {
             "claim_scope": claim_scope,
             "coverage": coverage,
+            "detail_locator": {"topic_id": topic_id, "projection": "coverage.summary.v1"},
         }
     suggested = summary.get("suggested_grade") or "insufficient-evidence"
     if grade is not None and not check_grade_allowed(suggested, grade):

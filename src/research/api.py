@@ -110,8 +110,9 @@ class ResearchService:
 
         return coverage.build_topic_coverage(self.db, topic_id)
 
-    def build_review_input(self, *, topic_id: str, protocol_id: str) -> dict:
+    def build_review_input(self, *, topic_id: str, protocol_id: str, full: bool = False) -> dict:
         from research import coverage, plans, topics
+        from research.evidence_service import EvidenceService, PROJECTION_VERSION, content_hash
 
         protocol = plans.get_protocol(self.db, protocol_id)
         if protocol is None:
@@ -119,29 +120,90 @@ class ResearchService:
         charter = plans.get_charter(self.db, protocol["charter_id"])
         if charter is None or charter["topic_id"] != topic_id:
             raise ValueError(f"protocol {protocol_id} does not belong to topic {topic_id}")
-        return {
-            "topic": topics.get_topic(self.db, topic_id),
-            "charter": charter,
-            "protocol": protocol,
-            "coverage": coverage.build_topic_coverage(self.db, topic_id),
-            "experiments": self.search_ledger(topic_id=topic_id, include_archived=True),
+        if full:
+            return {
+                "topic": topics.get_topic(self.db, topic_id),
+                "charter": charter,
+                "protocol": protocol,
+                "coverage": coverage.build_topic_coverage(self.db, topic_id),
+                "experiments": self.search_ledger(topic_id=topic_id, include_archived=True),
+            }
+        evidence_service = EvidenceService(self.db)
+        current_cell_ids = {cell["id"] for cell in protocol["cells"]}
+        with self.db.connect() as conn:
+            links = conn.execute(
+                "SELECT experiment_id, protocol_cell_id FROM research_experiment_protocol_links"
+            ).fetchall()
+            experiment_rows = conn.execute(
+                "SELECT id FROM research_experiments WHERE topic_id=? ORDER BY id", (topic_id,)
+            ).fetchall()
+        current_ids = {
+            row["experiment_id"] for row in links
+            if row["protocol_cell_id"] in current_cell_ids
         }
+        current_batch, history = [], []
+        for row in experiment_rows:
+            current = row["id"] in current_ids
+            projected = evidence_service.project_experiment(row["id"], current=current)
+            (current_batch if current else history).append(projected)
+        topic = topics.get_topic(self.db, topic_id) or {}
+        topic.pop("conclusion_summary_json", None)
+        superseded_charters = [
+            {"id": row["id"], "version": row["version"], "supersedes": row.get("supersedes"),
+             "source_hash": content_hash(row)}
+            for row in plans.list_charters(self.db, topic_id=topic_id)
+            if row["id"] != charter["id"]
+        ]
+        superseded_protocols = [
+            {"id": row["id"], "version": row["version"], "supersedes": row.get("supersedes"),
+             "source_hash": content_hash(row)}
+            for row in plans.list_protocols(self.db, topic_id=topic_id)
+            if row["id"] != protocol_id
+        ]
+        payload = {
+            "projection_version": PROJECTION_VERSION,
+            "topic": topic, "charter": charter, "protocol": protocol,
+            "superseded_charters": superseded_charters,
+            "superseded_protocols": superseded_protocols,
+            "coverage": coverage.build_topic_coverage(self.db, topic_id, projection="summary"),
+            "current_batch": current_batch, "experiments": history,
+            "data_version": next(
+                (row["data_version"] for row in [*current_batch, *history] if row.get("data_version")),
+                None,
+            ),
+        }
+        payload["input_hash"] = content_hash(payload)
+        return payload
 
     def record_review(self, *, session_id: str, topic_id: str, protocol_id: str,
                       input_experiment_ids: list[str], reviewer_model: str,
-                      skill_git_hash: str, assessment: dict) -> dict:
+                      skill_git_hash: str, assessment: dict, input_hash: str | None = None,
+                      evidence_receipts: list[dict] | None = None) -> dict:
         from research import review
+
+        expected_hash = self.build_review_input(
+            topic_id=topic_id, protocol_id=protocol_id
+        )["input_hash"]
+        if input_hash is not None and input_hash != expected_hash:
+            raise ValueError("review input_hash does not match current canonical projection")
+        input_hash = input_hash or expected_hash
 
         return review.record_review(
             self.db, session_id=session_id, topic_id=topic_id, protocol_id=protocol_id,
             input_experiment_ids=input_experiment_ids, reviewer_model=reviewer_model,
             skill_git_hash=skill_git_hash, assessment=assessment,
+            input_hash=input_hash, evidence_receipts=evidence_receipts or [],
         )
 
     def list_reviews(self, *, topic_id: str) -> list[dict]:
         from research import review
 
         return review.list_reviews(self.db, topic_id)
+
+    def evidence_service(self):
+        from research.evidence_service import EvidenceService
+
+        return EvidenceService(self.db)
 
     def get_topic(self, topic_id: str) -> dict | None:
         topic = topics.get_topic(self.db, topic_id)
