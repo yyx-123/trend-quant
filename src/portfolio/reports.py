@@ -226,7 +226,7 @@ def pair_round_trips(fills: list[dict]) -> list[dict]:
             entry_price = _fill_price(entry)
             exit_price = _fill_price(f)
             gross = qty * (exit_price - entry_price)
-            rounds.append({
+            item = {
                 "symbol": symbol,
                 "entry_date": f0(entry), "exit_date": f0(f),
                 "entry_price": entry_price,
@@ -236,7 +236,16 @@ def pair_round_trips(fills: list[dict]) -> list[dict]:
                 "pnl_net": gross - _fill_fee(entry) - _fill_fee(f),
                 # R24B-F5：回合级费用合计（买卖两端），供载荷内自洽核对
                 "fee_total": _fill_fee(entry) + _fill_fee(f),
-            })
+            }
+            if f.get("reason") or f.get("module_ref"):
+                item.update({
+                    "entry_order_id": entry.get("order_id"),
+                    "exit_order_id": f.get("order_id"),
+                    "exit_source": f.get("source") or "portfolio",
+                    "exit_reason": f.get("reason"),
+                    "exit_module_ref": f.get("module_ref"),
+                })
+            rounds.append(item)
     return rounds
 
 

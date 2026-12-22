@@ -34,6 +34,7 @@ from portfolio.backtester import (
     _precompute_atr,
     evaluate_exits,
     instantiate_modules,
+    merge_exit_intents,
     prepare_gateway_modules,
     resolve_universe_symbols_for_window,
     select_entries,
@@ -242,6 +243,15 @@ def generate_daily_list(
 
     row = library.require_version(db, strategy_version_id)
     config = parse_strategy_yaml(row["config_yaml"], registry)
+    stateful_gates = [
+        gate.module for gate in config.gates
+        if gate.module and gate.module.startswith(("vol_target@", "drawdown_throttle@"))
+    ]
+    if stateful_gates:
+        raise RuntimeError(
+            "live portfolio state unavailable (NAV/high-water/recovery); "
+            "refusing daily list for: " + ", ".join(stateful_gates)
+        )
 
     as_of = as_of or datetime.now().replace(hour=LIVE_AS_OF_HOUR, minute=0, second=0)
     day = as_of.date()
@@ -331,55 +341,15 @@ def generate_daily_list(
     )
     ctx.params["_meta_map"] = meta_map
 
-    stop_intents, signal_exits, rotation_intents, events = evaluate_exits(
+    stop_intents, signal_exits, portfolio_exits, rotation_intents, events = evaluate_exits(
         ctx, modules=modules, panel=panel, t_idx=t_idx
     )
-    sells = [*stop_intents, *signal_exits, *rotation_intents]
+    sells = merge_exit_intents(
+        [stop_intents, signal_exits, portfolio_exits, rotation_intents],
+        set(account.positions),
+    )
     exited = {i.symbol for i in sells}
 
-    # 假定卖出全部**可卖**部分后的影子账户（清单口径：目标持仓 = 现有持仓 − 应卖 + 应买）
-    # T+1：当日买入的部分当日不可卖——若按 pos.quantity 全额入账，影子现金会多出
-    # "不可卖那部分的市值"，而买入清单的预算正是基于影子现金 → 会被不存在的现金放大
-    # （R13A-F1：昨买 1000 + 今买 1000 与昨买 2000 得到同一个 cash_est）。
-    shadow = Account(cash=account.cash)
-    for symbol, pos in account.positions.items():
-        if symbol in exited:
-            price = close_today.get(symbol)
-            sellable = int(getattr(pos, "sellable_quantity", pos.quantity) or 0)
-            if sellable > 0:
-                shadow.cash += sellable * (price if price else pos.avg_cost)
-            remainder = int(pos.quantity) - sellable
-            if remainder > 0:
-                # 不可卖部分仍留在影子持仓里（今天卖不掉 → 不产生现金）。
-                # 用副本，避免改动调用方的 account（同一对象被多处引用）。
-                rest = copy.copy(pos)
-                rest.sellable_quantity = 0
-                rest.quantity = remainder
-                shadow.positions[symbol] = rest
-            continue
-        shadow.positions[symbol] = pos
-    shadow_view = AccountView(shadow, close_today)
-    shadow_ctx = DayContext(
-        date=day, as_of=as_of, gateway=bound, panel=PanelView(panel, t_idx),
-        account=shadow_view, data_version=ctx.data_version,
-        gate_log=ctx.gate_log, extras=ctx.extras,
-    )
-    shadow_ctx.params.update(ctx.params)
-
-    _ranked, admitted = select_entries(
-        shadow_ctx, modules=modules, events=events, exited_symbols=exited
-    )
-
-    fill_policy = (
-        modules["execution"].fill_policy() if modules.get("execution")
-        else {"slippage_base": 0.002, "slippage_tail": 0.001}
-    )
-    slip = fill_policy["slippage_base"] + fill_policy["slippage_tail"]
-
-    # 当日可交易性：as_of 当日的 EOD bar 要等 16:30 才落库，故把面板里的
-    # 盘中合成 bar（provisional 行）并入推导——否则当日每个标的都因
-    # has_bar=False 被判 suspended=True，涨跌停标记永不置位
-    # （14:00 清单的 tradability 列全是"停牌"）。
     _live_day = panel.dates[t_idx]
     _live_bars: dict[str, float] = {}
     if panel.provisional is not None:
@@ -393,6 +363,29 @@ def generate_daily_list(
                                 as_of=as_of, caller_layer="live",
                                 live_bars=_live_bars or None)
     )
+
+    shadow, executable_exits = build_shadow_account(
+        account, exited=exited, close_prices=close_today, cards=cards, day=_live_day,
+    )
+    shadow_view = AccountView(shadow, close_today)
+    shadow_ctx = DayContext(
+        date=day, as_of=as_of, gateway=bound, panel=PanelView(panel, t_idx),
+        account=shadow_view, data_version=ctx.data_version,
+        gate_log=ctx.gate_log, extras=ctx.extras,
+    )
+    shadow_ctx.params.update(ctx.params)
+
+    _ranked, admitted = select_entries(
+        shadow_ctx, modules=modules, events=events, exited_symbols=exited,
+        portfolio_halt_new=bool(ctx.params.get("_portfolio_halt_new")),
+    )
+
+    fill_policy = (
+        modules["execution"].fill_policy() if modules.get("execution")
+        else {"slippage_base": 0.002, "slippage_tail": 0.001}
+    )
+    slip = fill_policy["slippage_base"] + fill_policy["slippage_tail"]
+
     # 整手单位：quantity 意图（equal_risk 产任意浮点
     # 股数）同样必须整手对齐——回测引擎在 matcher 内做，清单路径此前只
     # int() 截断，产出 16259 这类不可执行数量。
@@ -415,7 +408,7 @@ def generate_daily_list(
             # T+1：当日买入 sellable=0，触发的止损卖出当日不可执行
             # （引擎侧会记 t1_block）——清单显式标注，人工执行不再猜。
             "sellable_qty": sellable,
-            "executable": bool(sellable > 0),
+            "executable": intent.symbol in executable_exits,
             "reason": intent.reason,
             "ref_price": price,
             "est_price": round(price * (1 - slip), 4) if price else None,
@@ -499,6 +492,35 @@ def generate_daily_list(
         )
     gateway.flush_audit()
     return target
+
+
+def build_shadow_account(account: Account, *, exited: set[str], close_prices: dict,
+                         cards: dict, day) -> tuple[Account, set[str]]:
+    """只把 T+1 可卖且非停牌/跌停的真实可执行退出计入影子现金。"""
+    shadow = Account(cash=account.cash)
+    executable: set[str] = set()
+    for symbol, pos in account.positions.items():
+        if symbol not in exited:
+            shadow.positions[symbol] = pos
+            continue
+        price = close_prices.get(symbol)
+        sellable = int(getattr(pos, "sellable_quantity", pos.quantity) or 0)
+        card = cards.get((day, symbol))
+        tradable = bool(
+            card is not None and not card.suspended and not card.is_limit_down
+            and price is not None and price > 0
+        )
+        released = sellable if tradable else 0
+        if released > 0:
+            shadow.cash += released * price
+            executable.add(symbol)
+        remainder = int(pos.quantity) - released
+        if remainder > 0:
+            rest = copy.copy(pos)
+            rest.quantity = remainder
+            rest.sellable_quantity = 0 if not tradable else int(pos.quantity) - released
+            shadow.positions[symbol] = rest
+    return shadow, executable
 
 
 def _live_universe_symbols(db, config, held_symbols: set[str] | None = None) -> list[str]:

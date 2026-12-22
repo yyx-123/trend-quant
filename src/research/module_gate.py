@@ -132,7 +132,27 @@ def _probe(slot: str, instance, ctx):
             for s in ctx.panel.symbols[2:4]
         ]
         out = instance.admit(ctx, intents, [])
-        return [(i.symbol, round(float(i.value), 9)) for i in out]
+        decision_payload = None
+        hook = getattr(instance, "evaluate_exits", None)
+        if callable(hook):
+            from portfolio.slots.portfolio_risk import PortfolioExitDecision
+
+            decision = hook(ctx) or PortfolioExitDecision()
+            if not isinstance(decision, PortfolioExitDecision):
+                raise TypeError("evaluate_exits must return PortfolioExitDecision")
+            if any(
+                intent.symbol not in ctx.account.positions or intent.fill_mode != "tail"
+                for intent in decision.exits
+            ):
+                raise ValueError("portfolio exits must be held full-position tail intents")
+            decision_payload = (
+                [(i.symbol, i.reason) for i in decision.exits],
+                bool(decision.halt_new), decision.reason, decision.risk_state,
+            )
+        return (
+            [(i.symbol, round(float(i.value), 9)) for i in out],
+            decision_payload,
+        )
     if slot == "position_risk":
         from engine.models import Fill, Position
 

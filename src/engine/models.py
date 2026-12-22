@@ -25,7 +25,7 @@ UNFILLED_REASONS: tuple[str, ...] = (
     "below_min_order",  # 现金递减后可负担数量 < 最小申报单位（R16/R17 路径）
 )
 
-ORDER_SOURCES: tuple[str, ...] = ("signal", "stop", "rotation", "rebalance")
+ORDER_SOURCES: tuple[str, ...] = ("signal", "stop", "portfolio", "rotation", "rebalance")
 
 
 @dataclass(slots=True)
@@ -55,6 +55,7 @@ class ExitOrderIntent:
     stop_price: float | None = None
     source: str = "stop"  # stop | signal | rotation
     reason: str = "stop"
+    module_ref: str = ""
 
 
 @dataclass(slots=True)

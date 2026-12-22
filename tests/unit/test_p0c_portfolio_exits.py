@@ -218,6 +218,12 @@ def test_unfilled_portfolio_exit_stays_pending_and_metadata_reaches_fill(test_db
     assert result["round_trips"]
     assert all(rt["exit_reason"] == "dated_portfolio_exit" for rt in result["round_trips"])
     assert all(rt["exit_order_id"] for rt in result["round_trips"])
+    from portfolio.reports import pair_round_trips
+
+    report_rounds = pair_round_trips(EngineStore.load_fills(test_db, result["run_id"]))
+    assert report_rounds
+    assert all(rt["exit_reason"] == "dated_portfolio_exit" for rt in report_rounds)
+    assert all(rt["exit_module_ref"] == "dated_portfolio_exit@1" for rt in report_rounds)
 
 
 @pytest.mark.integration
@@ -233,3 +239,64 @@ def test_halt_new_prevents_same_day_reentry_after_portfolio_liquidation(test_db,
     )
     assert len([t for t in result["trades"] if t["side"] == "sell" and t["date"].isoformat() == exit_day]) == 2
     assert not [t for t in result["trades"] if t["side"] == "buy" and t["date"].isoformat() == exit_day]
+
+
+def test_live_shadow_does_not_release_limit_down_position_cash():
+    from engine.matcher import TradabilityCard
+    from portfolio.live import build_shadow_account
+
+    account = Account(cash=100.0)
+    account.positions["A"] = _position("A")
+    day = date(2023, 1, 10)
+    shadow, executable = build_shadow_account(
+        account, exited={"A"}, close_prices={"A": 9.0},
+        cards={(day, "A"): TradabilityCard(is_limit_down=True)}, day=day,
+    )
+    assert shadow.cash == 100.0
+    assert shadow.positions["A"].quantity == 100
+    assert executable == set()
+
+    shadow_ok, executable_ok = build_shadow_account(
+        account, exited={"A"}, close_prices={"A": 9.0},
+        cards={(day, "A"): TradabilityCard()}, day=day,
+    )
+    assert shadow_ok.cash == 1000.0
+    assert "A" not in shadow_ok.positions
+    assert executable_ok == {"A"}
+
+
+def test_builtin_market_regime_exit_emits_all_held_and_halt(registry):
+    from gateway.panel import Panel
+    from portfolio.context import PanelView
+
+    ctx = _ctx(("A", "B"))
+    close = np.full((20, 1), 10.0)
+    close[-1, 0] = 9.0
+    panel = Panel(
+        dates=tuple(date(2023, 1, i + 1) for i in range(20)), symbols=("BM.SS",),
+        data={"close": close}, provisional=np.zeros((20, 1), dtype=bool),
+    )
+    ctx.panel = PanelView(panel, 19)
+    gate = registry.require("market_regime_exit@1", slot="portfolio_risk").factory({
+        "benchmark": "BM.SS", "ma": 20, "halt_new": True,
+    })
+    decision = gate.evaluate_exits(ctx)
+    assert [i.symbol for i in decision.exits] == ["A", "B"]
+    assert decision.halt_new is True
+
+
+def test_live_rejects_stateful_portfolio_gate_without_nav_state(test_db, registry):
+    from portfolio import library
+    from portfolio.live import generate_daily_list
+    from portfolio.strategy import parse_strategy_config
+
+    data = _config(registry, "2023-01-06").to_dict()
+    data["portfolio_risk"] = [{"module": "drawdown_throttle@1", "params": {}}]
+    cfg = parse_strategy_config(data, registry)
+    library.ensure_strategy(test_db, "stateful-live")
+    version = library.add_version(test_db, "stateful-live", cfg)
+    with pytest.raises(RuntimeError, match="state unavailable"):
+        generate_daily_list(
+            test_db, strategy_version_id=version["id"], user_id=1,
+            as_of=__import__("datetime").datetime(2023, 1, 10, 14), registry=registry,
+        )

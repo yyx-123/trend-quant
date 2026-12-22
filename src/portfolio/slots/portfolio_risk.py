@@ -10,11 +10,21 @@ protocol PortfolioRiskModule:
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
 import numpy as np
 import pandas as pd
 
-from engine.models import OrderIntent
+from engine.models import ExitOrderIntent, OrderIntent
 from portfolio.registry import REGISTRY, ModuleSpec
+
+
+@dataclass(frozen=True, slots=True)
+class PortfolioExitDecision:
+    exits: list[ExitOrderIntent] = field(default_factory=list)
+    halt_new: bool = False
+    reason: str = ""
+    risk_state: dict | None = None
 
 
 def _log(ctx, gate: str, symbol: str, reason: str) -> None:
@@ -218,6 +228,33 @@ class MarketGate:
         return out
 
 
+class MarketRegimeExitGate(MarketGate):
+    """无状态市场状态退出：触发时整仓 tail 退出全部旧仓并暂停新买。"""
+
+    def __init__(self, params: dict) -> None:
+        super().__init__({**params, "action": "halt"})
+        self.halt_new = bool(params.get("halt_new", True))
+
+    def admit(self, ctx, intents, pending_exits):
+        return intents  # 新买由 evaluate_exits 的 halt_new 统一短路
+
+    def evaluate_exits(ctx_self, ctx):
+        below = ctx_self._benchmark_below_ma(ctx)
+        if below is not True:
+            return PortfolioExitDecision()
+        return PortfolioExitDecision(
+            exits=[
+                ExitOrderIntent(
+                    symbol=symbol, decision_date=ctx.date, fill_mode="tail",
+                    source="portfolio", reason="market_regime_exit",
+                )
+                for symbol in sorted(ctx.account.positions)
+            ],
+            halt_new=ctx_self.halt_new, reason="market_regime_exit",
+            risk_state={"benchmark": ctx_self.benchmark, "below_ma": True},
+        )
+
+
 class VolTargetGate:
     """组合级波动率目标（Carver 式）：实际波动率超目标时按比例收缩新开仓。
 
@@ -305,6 +342,16 @@ def register_portfolio_risk_modules(registry=REGISTRY) -> None:
             "action": {"type": "string", "default": "halt", "choices": ["halt", "halve_risk"]},
         },
         description="大盘闸门（breadth 中段 / 基准跌破均线）",
+    ))
+    registry.register(ModuleSpec(
+        slot="portfolio_risk", name="market_regime_exit", version=1,
+        factory=MarketRegimeExitGate,
+        params_schema={
+            "benchmark": {"type": "string", "required": True},
+            "ma": {"type": "integer", "default": 200, "min": 20, "max": 400},
+            "halt_new": {"type": "boolean", "default": True},
+        },
+        description="基准跌破均线时退出全部旧仓并暂停新买（无状态）",
     ))
     registry.register(ModuleSpec(
         slot="portfolio_risk", name="vol_target", version=1, factory=VolTargetGate,

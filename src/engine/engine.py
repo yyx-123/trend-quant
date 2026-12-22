@@ -82,6 +82,7 @@ class Engine:
             order_id=order_id, decision_date=intent.decision_date, fill_day=day,
             symbol=intent.symbol, side="buy", intent_type=intent.intent_type,
             intent_value=intent.value, source=intent.source, result=result,
+            reason="", module_ref="",
         )
         if result.status == "filled" and result.fill is not None:
             stop_state, module_ref = (None, "")
@@ -159,6 +160,8 @@ class Engine:
                 intent_type="quantity",
                 intent_value=position.sellable_quantity, source=intent.source,
                 result=result,
+                reason=intent.reason if intent.source == "portfolio" else "",
+                module_ref=intent.module_ref if intent.source == "portfolio" else "",
             )
         if result.status == "filled" and result.fill is not None:
             acct.apply_sell_fill(self.account, result.fill)
@@ -186,7 +189,7 @@ class Engine:
         return nav_row
 
     def _record_order(self, *, order_id, decision_date, fill_day, symbol, side,
-                      intent_type, intent_value, source, result) -> None:
+                      intent_type, intent_value, source, result, reason="", module_ref="") -> None:
         if not self.store:
             return
         status = {"filled": "filled", "unfilled": "unfilled"}.get(result.status, "pending")
@@ -199,6 +202,7 @@ class Engine:
             symbol=symbol, side=side, order_type="tail_market",
             intent_type=intent_type, intent_value=intent_value,
             source=source, status=status,
+            reason=reason, module_ref=module_ref,
         )
 
 

@@ -283,7 +283,7 @@ def test_shadow_cash_excludes_unsellable_same_day_lot(market, registry, monkeypa
                                 decision_date=panel.dates[t_idx])
                 for s in list(ctx.account.positions)
             ]
-            return intents, [], [], []
+            return intents, [], [], [], []
 
         monkeypatch.setattr(live_mod, "evaluate_exits", fake_evaluate_exits)
 

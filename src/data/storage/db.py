@@ -226,6 +226,8 @@ CREATE TABLE IF NOT EXISTS engine_orders (
     intent_type TEXT NOT NULL,
     intent_value REAL NOT NULL,
     source TEXT NOT NULL DEFAULT 'signal',
+    reason TEXT NOT NULL DEFAULT '',
+    module_ref TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending'
         CHECK(status IN ('pending','filled','rejected','unfilled')),
     created_at TEXT DEFAULT (datetime('now','localtime')),
@@ -248,6 +250,8 @@ CREATE TABLE IF NOT EXISTS engine_fills (
     stamp_tax REAL NOT NULL DEFAULT 0,
     fee_total REAL NOT NULL DEFAULT 0,
     cash_after REAL NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    module_ref TEXT NOT NULL DEFAULT '',
     created_at TEXT DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_engine_fills_run ON engine_fills(run_id, id);
@@ -1277,11 +1281,17 @@ class Database:
             # 且不计入后续尝试计数——否则复现会反噬 DSR 的试验次数输入。
             "is_reproduction": "INTEGER NOT NULL DEFAULT 0",
         }
+        engine_reason_columns = {
+            "reason": "TEXT NOT NULL DEFAULT ''",
+            "module_ref": "TEXT NOT NULL DEFAULT ''",
+        }
         targets = {
             "instrument_metadata": metadata_columns,
             "indicator_daily": indicator_columns,
             "trend_daily": cache_columns,
             "research_experiments": research_experiment_columns,
+            "engine_orders": engine_reason_columns,
+            "engine_fills": engine_reason_columns,
         }
         if self._owned_tables is not None:
             targets = {

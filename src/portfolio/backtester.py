@@ -353,6 +353,7 @@ def run_backtest(
             # 输出位级一致。
             _unfilled_keys: set = set()
             gate_log: list[dict] = []
+            pending_exits: dict[str, ExitOrderIntent] = {}
             ffilled_close = panel.data["close"].copy()  # 前向填充供停牌标的估值
             _ffill_inplace(ffilled_close)
         except Exception as exc:
@@ -387,15 +388,20 @@ def run_backtest(
                 # 共享决策路径（与实盘运行器同一条代码路径，详设 §5.7）：
                 # 阶段 A 卖出意图 → 引擎执行 → 阶段 B 买入意图 → 引擎执行。
                 ctx.params["_meta_map"] = meta_map
-                stop_intents, signal_exits, rotation_intents, events = evaluate_exits(
+                stop_intents, signal_exits, portfolio_exits, rotation_intents, events = evaluate_exits(
                     ctx, modules=modules, panel=panel, t_idx=t_idx
                 )
 
                 exited_today: set[str] = set()
-                for intent in [*stop_intents, *signal_exits, *rotation_intents]:
+                groups = [stop_intents, signal_exits, portfolio_exits, rotation_intents]
+                source_groups = {
+                    "stop": 0, "signal": 1, "portfolio": 2,
+                    "rotation": 3, "rebalance": 3,
+                }
+                for pending in list(pending_exits.values()):
+                    groups[source_groups.get(pending.source, 3)].insert(0, pending)
+                for intent in merge_exit_intents(groups, set(engine.account.positions)):
                     symbol = intent.symbol
-                    if symbol in exited_today or symbol not in engine.account.positions:
-                        continue
                     result = engine.sell(
                         intent=intent, day=day,
                         card=cards.get((day, symbol), TradabilityCard()),
@@ -407,12 +413,16 @@ def run_backtest(
                         slippage_tail=fill_policy["slippage_tail"],
                         intent_snapshot={"reason": intent.reason},
                     )
-                    _record_result(result, trades, unfilled_log, day, "sell", _unfilled_keys)
+                    _record_result(result, trades, unfilled_log, day, "sell", _unfilled_keys, intent=intent)
                     if result.status == "filled":
                         exited_today.add(symbol)
+                        pending_exits.pop(symbol, None)
+                    elif result.status == "unfilled":
+                        pending_exits[symbol] = intent
 
                 _ranked, admitted = select_entries(
-                    ctx, modules=modules, events=events, exited_symbols=exited_today
+                    ctx, modules=modules, events=events, exited_symbols=exited_today,
+                    portfolio_halt_new=bool(ctx.params.get("_portfolio_halt_new")),
                 )
                 for intent in admitted:
 
@@ -458,7 +468,7 @@ def run_backtest(
         if _msg:
             run_warnings.append(_msg)
 
-    return {
+    result = {
         "run_id": run_id,
         "round_trips": round_trips,
         "strategy": config.name,
@@ -473,6 +483,13 @@ def run_backtest(
         "warnings": run_warnings,
         "final_equity": nav_rows[-1]["equity"] if nav_rows else initial_capital,
     }
+    if pending_exits:
+        result["pending_exits"] = [
+            {"symbol": s, "source": i.source, "reason": i.reason,
+             "module_ref": i.module_ref, "decision_date": i.decision_date.isoformat()}
+            for s, i in sorted(pending_exits.items())
+        ]
+    return result
 
 
 def prepare_gateway_modules(modules, bound_gateway, symbols, since) -> list[str]:
@@ -571,9 +588,9 @@ def _module_ref(module) -> str:
 
 
 def evaluate_exits(ctx, *, modules, panel, t_idx):
-    """阶段 A：持仓风控 + 信号退出 + 轮换 → 卖出意图清单（不执行）。
+    """阶段 A：stop → signal → portfolio → rotation（不执行）。
 
-    返回 (stop_intents, signal_exit_intents, rotation_intents, events)。
+    返回五元组；halt_new 经 ctx.params 传递给 select_entries。
     调用方负责执行（回测器：引擎撮合；实盘运行器：只出清单）。
     """
     universe_mod = modules.get("universe")
@@ -608,18 +625,77 @@ def evaluate_exits(ctx, *, modules, panel, t_idx):
                         source="signal", reason="signal_exit")
         for e in events if e.kind == "exit" and e.symbol in held
     ]
+    portfolio_exits: list[ExitOrderIntent] = []
+    halt_new = False
+    risk_states: dict[str, dict] = {}
+    held_symbols = set(ctx.account.positions)
+    for spec, gate in modules.get("portfolio_risk") or []:
+        hook = getattr(gate, "evaluate_exits", None)
+        if not callable(hook):
+            continue
+        from portfolio.slots.portfolio_risk import PortfolioExitDecision
+
+        decision = hook(ctx) or PortfolioExitDecision()
+        if not isinstance(decision, PortfolioExitDecision):
+            raise ValueError(f"{spec.key}: evaluate_exits must return PortfolioExitDecision")
+        for raw_intent in decision.exits:
+            if raw_intent.symbol not in held_symbols:
+                ctx.gate_log.append({
+                    "date": ctx.date.isoformat(), "gate": spec.key,
+                    "symbol": raw_intent.symbol, "reason": "portfolio_exit_not_held",
+                })
+                raise ValueError(
+                    f"{spec.key}: portfolio exit symbol is not held: {raw_intent.symbol}"
+                )
+            if raw_intent.fill_mode != "tail":
+                raise ValueError(f"{spec.key}: portfolio exits must be full-position tail intents")
+            reason = (
+                raw_intent.reason
+                if raw_intent.reason not in ("", "stop")
+                else decision.reason or spec.key
+            )
+            portfolio_exits.append(ExitOrderIntent(
+                symbol=raw_intent.symbol, decision_date=raw_intent.decision_date,
+                fill_mode="tail", source="portfolio", reason=reason,
+                module_ref=spec.key,
+            ))
+        halt_new = halt_new or bool(decision.halt_new)
+        if decision.risk_state is not None:
+            risk_states[spec.key] = dict(decision.risk_state)
+        if decision.halt_new:
+            ctx.gate_log.append({
+                "date": ctx.date.isoformat(), "gate": spec.key, "symbol": "*",
+                "reason": decision.reason or "portfolio_halt_new",
+            })
+    ctx.params["_portfolio_halt_new"] = halt_new
+    ctx.params["_portfolio_risk_state"] = risk_states
     rotation = []
     if exec_mod is not None:
         candidates = [e for e in events if e.kind == "entry" and e.symbol not in ctx.account.positions]
         rotation = list(exec_mod.rotation_policy(ctx, candidates, list(ctx.account.positions)) or [])
-    return stop_intents, signal_exits, rotation, events
+    return stop_intents, signal_exits, portfolio_exits, rotation, events
 
 
-def select_entries(ctx, *, modules, events, exited_symbols):
+def merge_exit_intents(groups, held_symbols: set[str]) -> list[ExitOrderIntent]:
+    """按优先级预去重；同标的只执行首个退出意图。"""
+    out: list[ExitOrderIntent] = []
+    seen: set[str] = set()
+    for group in groups:
+        for intent in group:
+            if intent.symbol in seen or intent.symbol not in held_symbols:
+                continue
+            seen.add(intent.symbol)
+            out.append(intent)
+    return out
+
+
+def select_entries(ctx, *, modules, events, exited_symbols, portfolio_halt_new=False):
     """阶段 B：候选竞争（rank → sizing → 组合风控 gates）→ 买入意图清单。
 
     调用方在"卖出已执行/已假定执行"的账户状态下传入刷新后的 ctx。
     """
+    if portfolio_halt_new:
+        return [], []
     rank_mod = modules.get("rank")
     sizing_mod = modules.get("sizing")
     prisk = modules.get("position_risk")
@@ -654,12 +730,18 @@ def select_entries(ctx, *, modules, events, exited_symbols):
     return ranked, admitted
 
 
-def _record_result(result, trades, unfilled_log, day, side, seen_keys: set) -> None:
+def _record_result(result, trades, unfilled_log, day, side, seen_keys: set, *, intent=None) -> None:
     if result.status == "filled" and result.fill is not None:
-        trades.append({
+        item = {
             "date": day, "side": side, "symbol": result.fill.symbol,
             "qty": result.fill.quantity, "price": result.fill.fill_price,
-        })
+        }
+        if side == "sell" and intent is not None and intent.source == "portfolio":
+            item.update({
+                "order_id": result.fill.order_id, "source": intent.source,
+                "reason": intent.reason, "module_ref": intent.module_ref,
+            })
+        trades.append(item)
     elif result.status == "unfilled" and result.unfilled is not None:
         # 同一 (日, 标的, 方向) 可能被两条独立路径各拒一次
         # （止损被阻塞 + 同日信号退出被阻塞），两条记录字段完全相同 →
@@ -724,7 +806,7 @@ def _round_trips_enriched(trades: list[dict], panel) -> list[dict]:
         # "止损选型"下各臂的 R 因此不可比）。字段名带分母，避免跨策略比较时
         # 被误读为"按各自止损距离的 R"（口径变更属运行期决定）。
         risk = qty * 1.5 * atr_e
-        out.append({
+        item = {
             "symbol": symbol,
             "entry_date": entry["date"].isoformat(),
             "exit_date": t["date"].isoformat(),
@@ -737,5 +819,11 @@ def _round_trips_enriched(trades: list[dict], panel) -> list[dict]:
             "mae_pct": mae * 100 if mae is not None else None,
             "mfe_pct": mfe * 100 if mfe is not None else None,
             "holding_days": x_idx - e_idx,
-        })
+        }
+        if t.get("source") == "portfolio":
+            item.update({
+                "exit_order_id": t.get("order_id"), "exit_source": "portfolio",
+                "exit_reason": t.get("reason"), "exit_module_ref": t.get("module_ref"),
+            })
+        out.append(item)
     return out

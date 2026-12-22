@@ -130,7 +130,8 @@ def _golden_digest(db, result) -> str:
             payload["tables"][table] = [
                 {
                     k: row[k] for k in dict(row)
-                    if k not in {"id", "run_id", "created_at", "started_at", "finished_at", "git_hash"}
+                    if k not in {"id", "run_id", "created_at", "started_at", "finished_at", "git_hash",
+                                 "reason", "module_ref"}
                 }
                 for row in rows
             ]

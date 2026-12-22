@@ -79,6 +79,7 @@ class EngineStore:
         self._db = db
         self.run_id = run_id
         self._orders: list[tuple] = []
+        self._order_meta: dict[str, tuple[str, str]] = {}
         self._fills: list[tuple] = []
         self._unfilled: list[tuple] = []
         self._positions: list[tuple] = []
@@ -131,17 +132,23 @@ class EngineStore:
         intent_value: float,
         source: str,
         status: str,
+        reason: str = "",
+        module_ref: str = "",
     ) -> None:
         self._orders.append(
             (self.run_id, order_id, decision_date, target_fill_date, symbol, side,
-             order_type, intent_type, float(intent_value), source, status)
+             order_type, intent_type, float(intent_value), source, status,
+             str(reason or ""), str(module_ref or ""))
         )
+        self._order_meta[order_id] = (str(reason or ""), str(module_ref or ""))
 
     def record_fill(self, fill: Fill, *, order_id: str | None = None) -> None:
+        actual_order_id = order_id or fill.order_id
+        reason, module_ref = self._order_meta.get(actual_order_id, ("", ""))
         self._fills.append(
             (
                 self.run_id,
-                order_id or fill.order_id,
+                actual_order_id,
                 fill.symbol,
                 fill.fill_date.isoformat(),
                 float(fill.base_price),
@@ -153,6 +160,8 @@ class EngineStore:
                 float(fill.stamp_tax),
                 float(fill.fee_total),
                 float(fill.cash_after),
+                reason,
+                module_ref,
             )
         )
 
@@ -209,8 +218,9 @@ class EngineStore:
                 conn.executemany(
                     """INSERT INTO engine_orders
                        (run_id, order_id, decision_date, target_fill_date, symbol,
-                        side, order_type, intent_type, intent_value, source, status)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        side, order_type, intent_type, intent_value, source, status,
+                        reason, module_ref)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     self._orders,
                 )
             if self._fills:
@@ -218,8 +228,8 @@ class EngineStore:
                     """INSERT INTO engine_fills
                        (run_id, order_id, symbol, fill_date, base_price,
                         slippage_base, slippage_tail, fill_price, quantity,
-                        commission, stamp_tax, fee_total, cash_after)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        commission, stamp_tax, fee_total, cash_after, reason, module_ref)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     self._fills,
                 )
             if self._unfilled:
