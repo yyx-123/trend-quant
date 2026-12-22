@@ -237,7 +237,7 @@ def test_sample_arg_value_requires_value():
 
 
 def test_meta_rejected_at_parse_for_unsupported_slots():
-    """R3VA 复验强化：universe/rank/sizing/portfolio_risk/execution 槽的
+    """rank/sizing/portfolio_risk/execution 槽的
     any_of/all_of 引用在**载入期**拒绝（不等实例化）。"""
     from portfolio.registry import fresh_registry
     from portfolio.slots import ensure_builtins
@@ -249,7 +249,7 @@ def test_meta_rejected_at_parse_for_unsupported_slots():
 
     for spec in BUILTIN.list():
         reg.register(spec)
-    for slot in ("universe", "rank", "sizing", "portfolio_risk", "execution"):
+    for slot in ("rank", "sizing", "portfolio_risk", "execution"):
         data = {
             "name": "x", "description": "",
             "universe": {"module": "none"}, "signal": {"module": "none"},

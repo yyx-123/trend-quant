@@ -169,7 +169,7 @@ def test_live_buy_list_respects_star_min_order(test_db, registry, monkeypatch):
     from engine.models import OrderIntent
     import portfolio.live as live_mod
 
-    def fake_select_entries(ctx, *, modules, events, exited_symbols):
+    def fake_select_entries(ctx, *, modules, events, exited_symbols, portfolio_halt_new=False):
         day = ctx.panel.dates[ctx.panel.upto]
         return [], [
             # 科创板：预算 25 万 / 1886 元 → 整手对齐后 100 股 < 200 最小申报
