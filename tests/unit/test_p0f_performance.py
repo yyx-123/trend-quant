@@ -30,6 +30,7 @@ def test_actual_21_positions_cannot_be_qualified_even_with_config_limit_10():
         [19], "portfolio_backtest@1",
     ) == "qualified"
     assert performance_grade(metrics, None, "portfolio_backtest@1") == "unknown"
+    assert performance_grade(metrics, [], "portfolio_backtest@1") == "unknown"
     assert performance_grade(metrics, [1], "event_study@1") == "not_applicable"
 
 
@@ -141,3 +142,31 @@ def test_conclusion_reports_found_qualified_and_excellent(test_db):
     assert version["performance_grade"] == "excellent"
     assert version["research_candidate"] is True
     assert version["production_ready"] is False
+
+
+def test_confirmed_below_potential_conclusion_explicitly_finds_no_qualified(test_db):
+    from research.conclusion import build_conclusion_summary
+
+    evidence = {
+        "performance_grade": "below_potential",
+        "experiment_summary": {"annual_return": 0.22, "sharpe": 0.92, "max_drawdown": -0.44},
+        "position_count_series": [{"date": "2023-01-02", "count": 10}],
+    }
+    with test_db.connect() as conn:
+        conn.execute("INSERT INTO research_sessions(session_id,kind) VALUES ('S2','ai')")
+        conn.execute("""INSERT INTO research_topics(id,title,question,owner_session,created_by)
+                       VALUES ('T901','双轨','confirmed等于合格吗','S2','ai')""")
+        conn.execute("""INSERT INTO research_experiments
+                       (id,title,owner_session,created_by,topic_id,evaluation_module,subject_key,
+                        spec_json,hypothesis,status,attempt_index)
+                       VALUES ('E9001','双轨','S2','ai','T901','portfolio_backtest@1','Y','{}',
+                               '统计confirmed不抵消绝对性能不足','verdicted',1)""")
+        conn.execute("""INSERT INTO research_verdicts
+                       (id,experiment_id,evidence_json,suggested_verdict,final_verdict)
+                       VALUES ('V9001','E9001',?,'confirmed','confirmed')""",
+                     (json.dumps(evidence),))
+    summary = build_conclusion_summary(test_db, "T901")
+    assert summary["verdict_counts"]["confirmed"] == 1
+    assert summary["performance_grades"]["below_potential"] == 1
+    assert summary["found_qualified"] is False and summary["found_excellent"] is False
+    assert "未找到合格/优秀" in summary["performance_note"]

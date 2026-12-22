@@ -165,6 +165,8 @@ def _module_spec_defaults() -> dict[str, dict]:
             # backtest 不使用 primary_horizon（由 event/bucket 消费）；
             # 声明即登记，取值 None 表示"不适用"
             "primary_horizon": None,
+            "universe_provenance": None,
+            "universe_reason": None,
         },
         "event_study": {
             "window": lambda: [DEFAULT_SAMPLE_START, DEFAULT_SAMPLE_END],
@@ -192,6 +194,8 @@ def _module_spec_defaults() -> dict[str, dict]:
         "head_to_head": {
             "window": lambda: [DEFAULT_SAMPLE_START, DEFAULT_SAMPLE_END],
             "initial_capital": 1_000_000,
+            "universe_provenance": None,
+            "universe_reason": None,
         },
     }
 
@@ -239,6 +243,7 @@ _DECLARED_SPEC_FIELDS = {
     "portfolio_backtest": {
         "base", "diff", "is_compound", "compound_reason", "window", "window_mode",
         "n_folds", "mc_bands", "initial_capital", "expect", "primary_horizon",
+        "universe_provenance", "universe_reason",
     },
     "event_study": {
         "event", "context_filter", "universe", "horizons", "path_stats",
@@ -249,7 +254,8 @@ _DECLARED_SPEC_FIELDS = {
         "expect", "window", "primary_horizon",
     },
     "distribution": {"metric", "universe", "window", "criterion"},
-    "head_to_head": {"base", "ref", "window", "initial_capital"},
+    "head_to_head": {"base", "ref", "window", "initial_capital",
+                     "universe_provenance", "universe_reason"},
 }
 
 
@@ -416,6 +422,34 @@ def propose_experiment(
         except Exception as exc:  # 模块 schema 自身的错误也视为不合法 spec
             reasons.append(f"spec validation failed: {exc}")
 
+    resolved_configs = []
+    if not reasons and registry is not None and module is not None:
+        from research.preflight import validate_resolved_config
+
+        try:
+            if module.name == "portfolio_backtest":
+                from portfolio import service as portfolio_service
+
+                resolved, _ = portfolio_service.resolve_experiment_config(
+                    db, base_version_id=str((spec or {}).get("base") or ""),
+                    diff=(spec or {}).get("diff") or [], registry=registry,
+                    new_name="preflight",
+                )
+                resolved_configs.append(resolved)
+                validate_resolved_config(resolved, spec=spec, check_universe=False)
+            elif module.name == "head_to_head":
+                from portfolio.library import require_version
+                from portfolio.strategy import parse_strategy_yaml
+
+                for key in ("base", "ref"):
+                    resolved = parse_strategy_yaml(
+                        require_version(db, (spec or {})[key])["config_yaml"], registry
+                    )
+                    resolved_configs.append(resolved)
+                    validate_resolved_config(resolved, spec=spec, check_universe=False)
+        except Exception as exc:
+            reasons.append(f"resolved config preflight failed: {exc}")
+
     # 骨架 3.5：window 形状与格式——平台级字段
     # 统一卡口，见 validate_window_spec 的说明。
     if isinstance(spec, dict) and "window" in spec:
@@ -458,9 +492,13 @@ def propose_experiment(
             except Exception as exc:
                 reasons.append(f"protocol cell validation failed: {exc}")
         if not reasons:
-            from research.preflight import validate_experiment_universe
+            from research.preflight import validate_experiment_universe, validate_resolved_config
 
             try:
+                for resolved in resolved_configs:
+                    validate_resolved_config(
+                        resolved, spec=spec, protocol_cell=protocol_cell,
+                    )
                 validate_experiment_universe(
                     spec or {}, protocol_cell=protocol_cell
                 )

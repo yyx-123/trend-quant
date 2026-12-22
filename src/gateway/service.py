@@ -189,7 +189,9 @@ class Gateway:
         as_of_day = as_of.date() if isinstance(as_of, datetime) else pd.Timestamp(as_of).date()
         if day > as_of_day:
             return "unknown"
-        row = self._db.get_instrument_metadata(str(symbol).upper()) or {}
+        row = self._db.get_instrument_metadata_as_of(
+            [str(symbol).upper()], as_of
+        ).get(str(symbol).upper()) or {}
         known_at = row.get("known_at")
         if known_at and str(known_at) > str(as_of):
             return "unknown"
@@ -215,11 +217,7 @@ class BoundMetadataService:
         self._as_of = as_of
 
     def instruments(self, symbols=None):
-        rows = self._service.instruments(symbols)
-        return {
-            symbol: row for symbol, row in rows.items()
-            if not row.get("known_at") or str(row["known_at"]) <= str(self._as_of)
-        }
+        return self._service.instruments_as_of(symbols, self._as_of)
 
     def enabled_symbols(self, asset_type=None):
         return sorted([

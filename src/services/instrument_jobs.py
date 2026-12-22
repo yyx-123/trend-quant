@@ -459,6 +459,13 @@ class InstrumentAddJobManager:
             )
             result["adjust"] = adjust
             result["symbol"] = symbol
+            if result.get("st_coverage"):
+                from services.market_expansion import import_st_coverage_manifest
+
+                import_st_coverage_manifest(
+                    db=get_db(), coverage=result["st_coverage"],
+                    positive_days=result.get("st_days") or [],
+                )
             result["request_adjusted_to_earliest_available"] = bool(
                 result.get("fetched_start")
                 and result.get("requested_start")

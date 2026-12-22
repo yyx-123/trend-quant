@@ -85,6 +85,27 @@ def validate_experiment_universe(spec: dict, *, protocol_cell=None) -> None:
             to = to.get("module")
         if to in (None, "", "none"):
             continue
+        params = dict(params or {})
+        if spec.get("universe_provenance"):
+            params["provenance"] = spec.get("universe_provenance")
+            params["reason"] = spec.get("universe_reason")
         validate_universe_binding(
-            str(to), params or {}, protocol_cell=protocol_cell
+            str(to), params, protocol_cell=protocol_cell
         )
+
+
+def validate_resolved_config(config, *, spec=None, protocol_cell=None, check_universe=True) -> None:
+    from portfolio.strategy import validate_strategy_preflight
+
+    metadata = validate_strategy_preflight(config)
+    if not check_universe:
+        return metadata
+    binding = config.slots.get("universe")
+    if binding is None or binding.module is None:
+        return metadata
+    params = dict(binding.params)
+    if (spec or {}).get("universe_provenance"):
+        params["provenance"] = spec["universe_provenance"]
+        params["reason"] = spec.get("universe_reason")
+    validate_universe_binding(binding.module, params, protocol_cell=protocol_cell)
+    return metadata

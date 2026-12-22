@@ -124,6 +124,7 @@ def test_full_exploration_lifecycle(env):
         session_id=session["session_id"], topic_id=topic["id"], protocol_id=protocol["id"],
         input_experiment_ids=[exp["id"]], reviewer_model="reviewer-test@1",
         skill_git_hash="test-skill-hash", assessment=assessment,
+        input_hash=pack["input_hash"],
     )
     assert recorded["next_action"]["kind"] == "stop_scoped"
     assert len(service.list_reviews(topic_id=topic["id"])) == 1

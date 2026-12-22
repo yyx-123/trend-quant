@@ -13,6 +13,8 @@ def compute_hash(data:dict)->str:
 def validate_report_data(data:dict,base_dir:str|Path|None=None,require_final:bool=True)->list[str]:
     errors=[]
     if data.get('schema_version')!='1.0': errors.append('schema_version must be 1.0')
+    if require_final and data.get('report_contract_version')!='1.1':
+        errors.append('report_contract_version must be 1.1 for final reports')
     topic=data.get('topic') or {}
     for key in ('id','title','question','status'):
         if not str(topic.get(key) or '').strip(): errors.append(f'topic.{key} is required')
@@ -36,7 +38,7 @@ def validate_report_data(data:dict,base_dir:str|Path|None=None,require_final:boo
         if exp.get('evaluation_module') not in ALLOWED_MODULES: errors.append(f'{eid}: unsupported evaluation_module')
         if exp.get('status')=='verdicted' and not exp.get('evidence'): errors.append(f'{eid}: verdicted experiment has no evidence')
         if not isinstance(exp.get('warnings',[]),list): errors.append(f'{eid}: warnings must be a list')
-        if require_final and data.get('report_contract_version')=='1.1' and exp.get('evaluation_module')=='portfolio_backtest@1':
+        if require_final and exp.get('evaluation_module')=='portfolio_backtest@1':
             if not str(exp.get('human_readable_chain') or '').strip():
                 errors.append(f'{eid}: human_readable_chain must explain universe, entry, sizing, exits, risk and fills')
             trade_chain=exp.get('trade_chain') or []

@@ -8,6 +8,7 @@ portfolio_backtest 的 universe 只来自显式 diff；其余情况标为
 from __future__ import annotations
 
 from collections import Counter
+import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -202,7 +203,35 @@ def build_topic_coverage(db: Database, topic_id: str, projection: str = "full") 
                        WHERE e.topic_id = ? ORDER BY v.experiment_id, v.id""",
                     (topic_id,),
                 ).fetchall()
+            ) if projection == "full" else rows_to_dicts(
+                conn.execute(
+                    """SELECT v.id,v.experiment_id,v.generated_at,
+                              json_extract(v.evidence_json,'$.performance_grade') AS performance_grade,
+                              json_extract(v.evidence_json,'$.experiment_summary') AS experiment_summary,
+                              json_extract(v.evidence_json,'$.actual_positions') AS actual_positions,
+                              json_extract(v.evidence_json,'$.average_exposure') AS average_exposure,
+                              v.warnings_json,v.suggested_verdict,v.final_verdict,
+                              v.reasoning,v.confirmed_by,v.confirmed_at,
+                              v.holdout_touched,v.attempt_index_snapshot,v.supersedes
+                       FROM research_verdicts v
+                       JOIN research_experiments e ON e.id=v.experiment_id
+                       WHERE e.topic_id=? ORDER BY v.experiment_id,v.id""",
+                    (topic_id,),
+                ).fetchall()
             )
+        if projection == "summary":
+            for row in verdict_rows:
+                summary = {}
+                for key in ("performance_grade", "experiment_summary", "actual_positions", "average_exposure"):
+                    value = row.pop(key, None)
+                    if isinstance(value, str):
+                        try:
+                            value = json.loads(value)
+                        except json.JSONDecodeError:
+                            pass
+                    if value is not None:
+                        summary[key] = value
+                row["evidence_json"] = json.dumps(summary, ensure_ascii=False)
 
         link_rows: list[dict[str, Any]] = []
         if "research_experiment_protocol_links" in tables:
@@ -390,6 +419,8 @@ def build_topic_coverage(db: Database, topic_id: str, projection: str = "full") 
             if cell.get("superseded"):
                 cell.pop("planned_spec", None)
                 cell.pop("dimensions", None)
+                cell.pop("planned_spec_json", None)
+                cell.pop("dimensions_json", None)
         result["projection_version"] = "coverage.summary.v1"
     elif projection != "full":
         raise ValueError(f"unknown coverage projection: {projection}")

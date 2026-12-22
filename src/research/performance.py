@@ -38,9 +38,9 @@ def performance_grade(metrics, position_counts, evaluation_module: str) -> str:
     if not all(math.isfinite(v) for v in (annual, sharpe, drawdown)):
         return "unknown"
     counts = _counts(position_counts)
-    if counts is None:
+    if not counts:
         return "unknown"
-    positions_ok = not counts or max(counts) < 20
+    positions_ok = max(counts) < 20
     if (
         annual >= 0.20 and sharpe >= 1.0 and drawdown >= -0.10 and positions_ok
     ):

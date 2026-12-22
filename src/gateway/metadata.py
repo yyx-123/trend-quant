@@ -43,6 +43,9 @@ class MetadataService:
         wanted = {str(s).strip().upper() for s in symbols}
         return {s: m for s, m in meta.items() if s in wanted}
 
+    def instruments_as_of(self, symbols, as_of) -> dict[str, dict]:
+        return self._db.get_instrument_metadata_as_of(symbols, as_of)
+
     def enabled_symbols(self, asset_type: str | None = None) -> list[str]:
         """当前 enabled 股票池成员（时点动态池是数据线二期的事）。"""
         meta = self._db.get_instrument_metadata_map()

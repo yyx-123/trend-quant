@@ -36,6 +36,10 @@ class ResearchService:
         self.registry = registry
         self.worker = worker  # ResearchWorker 或 None（同步模式）
         self.topics_dir = Path(topics_dir) if topics_dir is not None else research_topics_dir()
+        if not getattr(db, "readonly", False):
+            from research.evidence_service import ensure_evidence_signing_key
+
+            ensure_evidence_signing_key(db)
 
     # ------------------------------------------------------------------
     # 会话
@@ -105,10 +109,12 @@ class ResearchService:
 
         return plans.get_protocol_cell(self.db, protocol_cell_id)
 
-    def coverage_topic(self, *, topic_id: str) -> dict:
+    def coverage_topic(self, *, topic_id: str, full: bool = False) -> dict:
         from research import coverage
 
-        return coverage.build_topic_coverage(self.db, topic_id)
+        return coverage.build_topic_coverage(
+            self.db, topic_id, projection="full" if full else "summary"
+        )
 
     def build_review_input(self, *, topic_id: str, protocol_id: str, full: bool = False) -> dict:
         from research import coverage, plans, topics
@@ -181,6 +187,8 @@ class ResearchService:
                       evidence_receipts: list[dict] | None = None) -> dict:
         from research import review
 
+        if input_hash is None:
+            raise ValueError("record_review requires an explicit input_hash")
         expected_hash = self.build_review_input(
             topic_id=topic_id, protocol_id=protocol_id
         )["input_hash"]

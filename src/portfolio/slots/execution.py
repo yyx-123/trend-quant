@@ -80,6 +80,8 @@ class HoldFirstExecution(TailSessionExecution):
 
 
 class BufferedRotationExecution(TailSessionExecution):
+    uses_upstream_rank = False
+    uses_own_momentum = True
     """缓冲轮换（qlib TopkDropout 同族）：候选分数 > 最差持仓 × (1+buffer)
     才换仓。params: buffer=0.05, lookback=20（动量分）, max_swaps=1。"""
 

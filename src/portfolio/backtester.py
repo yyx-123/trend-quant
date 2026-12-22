@@ -247,7 +247,9 @@ def run_backtest(
     孤儿行）。
     """
     from portfolio import slots  # noqa: F401  确保内置模块已注册
+    from portfolio.strategy import validate_strategy_preflight
 
+    score_execution = validate_strategy_preflight(config)
     market_db = db if market_db is None else market_db
     run_id = run_id or new_run_id()
     gateway = Gateway(market_db, audit_db=db)
@@ -335,6 +337,7 @@ def run_backtest(
                     "fee_profile_version": "cn_stock.trade_date.v1",
                     "universe_projection_version": "pit_lifecycle_st.v1",
                     "universe_data_version": data_version,
+                    "score_execution": score_execution,
                     "holdout_touched": str(end)[:10] >= _holdout_start(db),
                 },
                 data_version=data_version,
@@ -406,6 +409,11 @@ def run_backtest(
                 )
                 if terminal_event:
                     terminal_events.append(terminal_event)
+                    gate_log.append({
+                        "date": day.isoformat(), "gate": "delisting_terminal",
+                        "symbol": ",".join(terminal_event["symbols"]),
+                        "reason": terminal_event["status"], **terminal_event,
+                    })
                 close_today = {
                     s: float(ffilled_close[t_idx, j])
                     for j, s in enumerate(panel.symbols)
@@ -424,6 +432,7 @@ def run_backtest(
                 # 共享决策路径（与实盘运行器同一条代码路径，详设 §5.7）：
                 # 阶段 A 卖出意图 → 引擎执行 → 阶段 B 买入意图 → 引擎执行。
                 ctx.params["_meta_map"] = meta_map
+                ctx.params["_score_execution"] = score_execution
                 stop_intents, signal_exits, portfolio_exits, rotation_intents, events = evaluate_exits(
                     ctx, modules=modules, panel=panel, t_idx=t_idx
                 )
@@ -435,7 +444,9 @@ def run_backtest(
                     "rotation": 3, "rebalance": 3,
                 }
                 for pending in list(pending_exits.values()):
-                    groups[source_groups.get(pending.source, 3)].insert(0, pending)
+                    current_symbols = {i.symbol for group in groups for i in group}
+                    if pending.symbol not in current_symbols:
+                        groups[source_groups.get(pending.source, 3)].insert(0, pending)
                 for intent in merge_exit_intents(groups, set(engine.account.positions)):
                     symbol = intent.symbol
                     result = engine.sell(
@@ -485,14 +496,28 @@ def run_backtest(
 
                 # 5. 日结
                 nav_rows.append(engine.settle(day=day, close_prices=close_today))
+            if end > panel.dates[-1]:
+                terminal_event = apply_delisting_settlement(
+                    engine.account, meta_map, end, settlement_policy=settlement_policy,
+                )
+                if terminal_event:
+                    terminal_events.append(terminal_event)
+                    gate_log.append({
+                        "date": end.isoformat(), "gate": "delisting_terminal",
+                        "symbol": ",".join(terminal_event["symbols"]),
+                        "reason": terminal_event["status"], **terminal_event,
+                    })
+                    nav_rows.append(engine.settle(day=end, close_prices=close_today))
         except Exception as exc:
             # 崩溃不留 running 孤儿行（评审 B-P1-2）
             if store_obj:
+                store_obj.record_gate_log(gate_log)
                 store_obj.finish_run(status="failed", error=str(exc))
             gateway.flush_audit()
             raise
 
         if store_obj:
+            store_obj.record_gate_log(gate_log)
             store_obj.finish_run(status="finished")
         gateway.flush_audit()
 
@@ -578,7 +603,13 @@ def resolve_universe_symbols_for_window(metadata_svc, config: StrategyConfig, re
             return set(candidates(asset_type=asset_type))
         return set(metadata_svc.enabled_symbols(asset_type=asset_type))
 
-    return sorted(leaf_symbols(binding.module, binding.params))
+    symbols = leaf_symbols(binding.module, binding.params)
+    for gate in config.gates:
+        if gate.module and gate.module.startswith(("market_gate@", "market_regime_exit@")):
+            benchmark = str((gate.params or {}).get("benchmark") or "").strip().upper()
+            if benchmark:
+                symbols.add(benchmark)
+    return sorted(symbols)
 
 
 def _universe_symbols(metadata_svc, config: StrategyConfig, registry) -> list[str]:
@@ -766,7 +797,15 @@ def select_entries(ctx, *, modules, events, exited_symbols, portfolio_halt_new=F
         and e.symbol not in ctx.account.positions
         and e.symbol not in exited_symbols
     ]
-    ranked = rank_mod.rank(ctx, entries)
+    ranked_raw = (
+        rank_mod.rank_result(ctx, entries)
+        if hasattr(rank_mod, "rank_result") else rank_mod.rank(ctx, entries)
+    )
+    from portfolio.slots.rank import RankResult
+
+    ranked = ranked_raw.events if isinstance(ranked_raw, RankResult) else list(ranked_raw)
+    if isinstance(ranked_raw, RankResult):
+        ctx.params["_rank_scores"] = dict(ranked_raw.scores)
     est_stops: dict[str, float | None] = {}
     intents: list[OrderIntent] = []
     for candidate in ranked:

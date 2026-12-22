@@ -292,6 +292,26 @@ CREATE TABLE IF NOT EXISTS engine_daily_nav (
     UNIQUE(run_id, date)
 );
 
+CREATE TABLE IF NOT EXISTS engine_gate_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES engine_runs(run_id),
+    date TEXT,
+    gate TEXT NOT NULL,
+    symbol TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_engine_gate_log_run ON engine_gate_log(run_id,id);
+DROP TRIGGER IF EXISTS trg_engine_gate_log_no_update;
+CREATE TRIGGER trg_engine_gate_log_no_update
+BEFORE UPDATE ON engine_gate_log
+BEGIN SELECT RAISE(ABORT, 'engine_gate_log is append-only'); END;
+DROP TRIGGER IF EXISTS trg_engine_gate_log_no_delete;
+CREATE TRIGGER trg_engine_gate_log_no_delete
+BEFORE DELETE ON engine_gate_log
+BEGIN SELECT RAISE(ABORT, 'engine_gate_log is append-only'); END;
+
 
 -- ===== L3 组合策略层（详设 §5.3/§5.5） =====
 -- engine 子证据表守卫：判定所依赖的逐笔成交/净值/
@@ -1076,6 +1096,13 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_instrument_metadata_sort
                     ON instrument_metadata(priority_l1, priority_l2, priority_l3, sort_order, symbol);
 
+                CREATE TABLE IF NOT EXISTS instrument_metadata_history (
+                    symbol TEXT NOT NULL,
+                    known_at TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    PRIMARY KEY (symbol, known_at)
+                );
+
                 -- 历史 ST 正例日记录：出现 (symbol, trade_date) 即表示当日 ST。
                 -- 非 ST 依赖回填覆盖范围判断；当前 ST 未接入时不得据此推断当前状态。
                 CREATE TABLE IF NOT EXISTS stock_st_daily (
@@ -1697,6 +1724,48 @@ class Database:
             return 0
 
         with self._connect() as conn:
+            versioned_known: dict[str, str] = {}
+            existing_rows = {
+                row["symbol"]: self._metadata_row_to_dict(row)
+                for row in conn.execute("SELECT * FROM instrument_metadata").fetchall()
+            }
+            for item in items:
+                symbol = str(item.get("symbol") or "").strip().upper()
+                if not symbol:
+                    continue
+                old = existing_rows.get(symbol) or {}
+                old_known = str(old.get("known_at") or "1970-01-01 00:00:00")
+                if old:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO instrument_metadata_history(symbol,known_at,payload_json) VALUES (?,?,?)",
+                        (symbol, old_known, json.dumps(old, ensure_ascii=False, sort_keys=True, default=str)),
+                    )
+                merged = {**old, **item}
+                changed = bool(old) and any(
+                    key not in ("symbol", "known_at", "updated_at")
+                    and value != old.get(key)
+                    for key, value in item.items()
+                )
+                supplied_known = str(item.get("known_at") or "")
+                if old and changed and (not supplied_known or supplied_known == old_known):
+                    merged["known_at"] = pd.Timestamp.now(tz="Asia/Shanghai").isoformat()
+                else:
+                    merged["known_at"] = str(
+                        supplied_known or old.get("known_at") or "1970-01-01 00:00:00"
+                    )
+                versioned_known[symbol] = merged["known_at"]
+                merged["factor_tags"] = self._parse_tags(merged.get("factor_tags"))
+                conn.execute(
+                    "INSERT OR REPLACE INTO instrument_metadata_history(symbol,known_at,payload_json) VALUES (?,?,?)",
+                    (symbol, merged["known_at"], json.dumps(merged, ensure_ascii=False, sort_keys=True, default=str)),
+                )
+            records = [
+                tuple(
+                    versioned_known.get(row[0], row[19]) if index == 19 else value
+                    for index, value in enumerate(row)
+                )
+                for row in records
+            ]
             conn.executemany(
                 """INSERT INTO instrument_metadata
                    (symbol, name, category_l1, category_l2, category_l3, factor_tags,
@@ -1729,6 +1798,28 @@ class Database:
                 records,
             )
         return len(records)
+
+    def get_instrument_metadata_as_of(self, symbols, as_of) -> dict[str, dict]:
+        wanted = {str(s).strip().upper() for s in symbols} if symbols is not None else None
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT symbol,known_at,payload_json FROM instrument_metadata_history WHERE known_at<=? ORDER BY symbol,known_at",
+                (str(as_of),),
+            ).fetchall()
+        out = {}
+        for row in rows:
+            if wanted is not None and row["symbol"] not in wanted:
+                continue
+            out[row["symbol"]] = json.loads(row["payload_json"])
+        current = self.get_instrument_metadata_map()
+        candidates = wanted if wanted is not None else set(current)
+        for symbol in candidates:
+            if symbol in out:
+                continue
+            row = current.get(symbol)
+            if row and (not row.get("known_at") or str(row["known_at"]) <= str(as_of)):
+                out[symbol] = row
+        return out
 
     def save_stock_st_coverage(self, item: dict) -> None:
         required = ("symbol", "coverage_start", "coverage_end", "known_at", "source")
@@ -1800,31 +1891,43 @@ class Database:
         as_of_text = str(as_of)
         with self._connect() as conn:
             coverage_rows = conn.execute(
-                f"""SELECT symbol, coverage_start, coverage_end FROM stock_st_coverage
+                f"""SELECT symbol, coverage_start, coverage_end, known_at FROM stock_st_coverage
                     WHERE symbol IN ({placeholders}) AND (known_at IS NULL OR known_at<=?)
                     ORDER BY data_version, known_at""",
                 [*symbols, as_of_text],
             ).fetchall()
             positive_rows = conn.execute(
-                f"""SELECT symbol, trade_date FROM stock_st_daily
+                f"""SELECT symbol, trade_date, known_at FROM stock_st_daily
                     WHERE symbol IN ({placeholders}) AND trade_date BETWEEN ? AND ?
                       AND (known_at IS NULL OR known_at<=?)""",
                 [*symbols, days[0], days[-1], as_of_text],
             ).fetchall()
-        coverage: dict[str, list[tuple[str, str]]] = {}
+        coverage: dict[str, list[tuple[str, str, str | None]]] = {}
         for row in coverage_rows:
             coverage.setdefault(row["symbol"], []).append(
-                (row["coverage_start"], row["coverage_end"])
+                (row["coverage_start"], row["coverage_end"], row["known_at"])
             )
-        positives = {(row["symbol"], row["trade_date"]) for row in positive_rows}
+        positives = {
+            (row["symbol"], row["trade_date"], row["known_at"])
+            for row in positive_rows
+        }
         out = {}
         for symbol in symbols:
             ranges = coverage.get(symbol, [])
             for day in days:
-                if day > as_of_text[:10] or not any(start <= day <= end for start, end in ranges):
+                cutoff = min(as_of_text, day + " 23:59:59")
+                covered = any(
+                    start <= day <= end and (not known or known <= cutoff)
+                    for start, end, known in ranges
+                )
+                if day > as_of_text[:10] or not covered:
                     status = "unknown"
                 else:
-                    status = "st" if (symbol, day) in positives else "non_st"
+                    status = "st" if any(
+                        sym == symbol and positive_day == day
+                        and (not known or known <= cutoff)
+                        for sym, positive_day, known in positives
+                    ) else "non_st"
                 out[(symbol, day)] = status
         return out
 

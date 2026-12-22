@@ -144,7 +144,7 @@ def _golden_digest(db, result) -> str:
         params = json.loads(row.get("run_params_json") or "{}")
         for key in (
             "settlement_policy", "fee_profile_version",
-            "universe_projection_version", "universe_data_version",
+            "universe_projection_version", "universe_data_version", "score_execution",
         ):
             params.pop(key, None)
         row["run_params_json"] = json.dumps(params, sort_keys=True)

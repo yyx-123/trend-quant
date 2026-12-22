@@ -344,6 +344,7 @@ def build_report(
     positions_snapshots: list[dict] | None = None,
     slot_limit: int | None = None,
     round_trips: list[dict] | None = None,
+    terminal_events: list[dict] | None = None,
 ) -> dict:
     """汇总一份组合回测报告（完整明细，不摘要化——§6.5.0 报告完整性）。
 
@@ -429,6 +430,7 @@ def build_report(
         "unfilled_by_reason": unfilled_by_reason,
         "gate_rejections": gate_by_name,
         "trade_count": len(fills),
+        "terminal_events": terminal_events or [],
     }
     return report
 

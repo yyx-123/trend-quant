@@ -300,3 +300,27 @@ def test_live_rejects_stateful_portfolio_gate_without_nav_state(test_db, registr
             test_db, strategy_version_id=version["id"], user_id=1,
             as_of=__import__("datetime").datetime(2023, 1, 10, 14), registry=registry,
         )
+
+
+@pytest.mark.integration
+def test_blocked_backtest_day_preserves_cash_position_and_pending(test_db, registry):
+    from portfolio.backtester import run_backtest
+    from engine.store import EngineStore
+
+    days = _write_market(test_db)
+    blocked_day = days[5].date()
+    result = run_backtest(
+        test_db, config=_config(registry, blocked_day.isoformat()), registry=registry,
+        start=days[0].date(), end=blocked_day, store=True,
+    )
+    control_cfg = _config(registry, "2099-01-01")
+    control = run_backtest(
+        test_db, config=control_cfg, registry=registry,
+        start=days[0].date(), end=blocked_day, store=False,
+    )
+    assert result["daily_nav"][-1]["cash"] == control["daily_nav"][-1]["cash"]
+    held = EngineStore.load_positions(test_db, result["run_id"], blocked_day.isoformat())
+    assert {row["symbol"] for row in held} == {"AAA.SS", "BBB.SS"}
+    assert {row["symbol"] for row in result["pending_exits"]} == {"AAA.SS", "BBB.SS"}
+    assert all(row["source"] == "portfolio" for row in result["pending_exits"])
+    assert all(row["decision_date"] == blocked_day.isoformat() for row in result["pending_exits"])

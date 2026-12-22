@@ -73,8 +73,7 @@ class CategoryFilterUniverse:
     def _meta(self, ctx) -> dict:
         # run 期数据冻结（决策 A3）：元数据在一次运行内不变，实例级缓存
         key = str(getattr(ctx, "as_of", ctx.date))
-        if key not in self._meta_cache:
-            self._meta_cache[key] = ctx.gateway.metadata.instruments()
+        self._meta_cache = {key: ctx.gateway.metadata.instruments()}
         return self._meta_cache[key]
 
     def members(self, ctx) -> list[UniverseMember]:
@@ -132,8 +131,7 @@ class LiquidityFilterUniverse:
 
     def members(self, ctx) -> list[UniverseMember]:
         key = str(getattr(ctx, "as_of", ctx.date))
-        if key not in self._meta_cache:
-            self._meta_cache[key] = ctx.gateway.metadata.instruments()
+        self._meta_cache = {key: ctx.gateway.metadata.instruments()}
         meta = self._meta_cache[key]
         self.coverage_report = []
         amount = ctx.panel.matrix("amount")  # (t+1, N)

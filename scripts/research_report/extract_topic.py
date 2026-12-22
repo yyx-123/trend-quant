@@ -18,7 +18,7 @@ def main():
     for row in rows:
         exp=dict(row); spec=json.loads(exp.get('spec_json') or '{}')
         if spec.get('window'): windows.append(spec['window'])
-        verdict=db.execute('select * from research_verdicts where experiment_id=? order by id desc limit 1',(exp['id'],)).fetchone()
+        verdict=db.execute('select * from research_verdicts where experiment_id=? order by (supersedes is not null),id desc limit 1',(exp['id'],)).fetchone()
         evidence=json.loads(verdict['evidence_json']) if verdict else {}
         report=json.loads(verdict['report_json']) if verdict else {}
         vw=json.loads(verdict['warnings_json']) if verdict else []

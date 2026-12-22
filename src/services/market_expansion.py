@@ -21,6 +21,25 @@ DEFAULT_ETF_MIN_TRADED_DAYS20 = 15
 UNMAINTAINED_EXCLUSIONS_CONFIG = "market.unmaintained_exclusions"
 
 
+def import_st_coverage_manifest(*, db, coverage: dict, positive_days: list[dict]) -> dict:
+    """显式导入完整覆盖清单与 ST 正例；不得从正例表反推非 ST 覆盖。"""
+    required = {"coverage_start", "coverage_end", "known_at", "source", "data_version"}
+    missing = sorted(key for key in required if not coverage.get(key))
+    if missing:
+        raise ValueError(f"ST coverage manifest missing: {missing}")
+    db.save_stock_st_coverage(coverage)
+    normalized_days = [
+        {
+            **day, "symbol": coverage["symbol"],
+            "source": day.get("source") or coverage["source"],
+            "data_version": int(day.get("data_version") or coverage["data_version"]),
+        }
+        for day in positive_days
+    ]
+    db.save_stock_st_days(normalized_days)
+    return {"symbol": coverage["symbol"], "positive_days": len(normalized_days), "status": "imported"}
+
+
 @dataclass(frozen=True)
 class SymbolGroups:
     current_stocks: set[str]

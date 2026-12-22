@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 
 from audit.app_logger import get_logger
-from engine.models import Account, Position
+from engine.models import Account, ExitOrderIntent, Position
 from engine.profiles import min_buy_qty
 from gateway.service import Gateway
 from portfolio import library
@@ -32,6 +32,7 @@ from portfolio.backtester import (
     _build_tradability_cards,
     _needed_atr_periods,
     _precompute_atr,
+    apply_delisting_settlement,
     evaluate_exits,
     instantiate_modules,
     merge_exit_intents,
@@ -265,6 +266,7 @@ def generate_daily_list(
     initial_capital: float = 1_000_000.0,
     live_overlay=None,
     registry=None,
+    settlement_policy="terminal_unresolved",
 ) -> dict:
     """产出当日目标持仓 + 应买应卖清单（只出清单，不撮合）。"""
     from portfolio.slots import REGISTRY, ensure_builtins
@@ -274,6 +276,9 @@ def generate_daily_list(
 
     row = library.require_version(db, strategy_version_id)
     config = parse_strategy_yaml(row["config_yaml"], registry)
+    from portfolio.strategy import validate_strategy_preflight
+
+    score_execution = validate_strategy_preflight(config)
     stateful_gates = [
         gate.module for gate in config.gates
         if gate.module and gate.module.startswith(("vol_target@", "drawdown_throttle@"))
@@ -354,6 +359,10 @@ def generate_daily_list(
         db, user_id=user_id, initial_capital=initial_capital,
         panel=panel, position_risk_module=prisk,
     )
+    meta_map = gateway.metadata.instruments(list(panel.symbols))
+    terminal_event = apply_delisting_settlement(
+        account, meta_map, day, settlement_policy=settlement_policy,
+    )
 
     atr_panels = _precompute_atr(panel, _needed_atr_periods(config))
     close_today = {
@@ -361,7 +370,6 @@ def generate_daily_list(
         for j, s in enumerate(panel.symbols)
         if np.isfinite(panel.data["close"][t_idx, j])
     }
-    meta_map = gateway.metadata.instruments(list(panel.symbols))
     bound = gateway.bind(as_of=as_of, caller_layer="live")
     ctx = DayContext(
         date=day, as_of=as_of, gateway=bound, panel=PanelView(panel, t_idx),
@@ -372,10 +380,20 @@ def generate_daily_list(
         last_exit_dates=last_exit_dates_from_manual_trades(db, user_id, as_of=as_of),
     )
     ctx.params["_meta_map"] = meta_map
+    ctx.params["_score_execution"] = score_execution
 
     stop_intents, signal_exits, portfolio_exits, rotation_intents, events = evaluate_exits(
         ctx, modules=modules, panel=panel, t_idx=t_idx
     )
+    pending_exits = _load_pending_live_exits(
+        db, strategy_version_id=strategy_version_id, user_id=user_id,
+        positions=account.positions,
+    )
+    current_symbols = {
+        i.symbol for group in (stop_intents, signal_exits, portfolio_exits, rotation_intents)
+        for i in group
+    }
+    portfolio_exits.extend(p for p in pending_exits if p.symbol not in current_symbols)
     sells = merge_exit_intents(
         [stop_intents, signal_exits, portfolio_exits, rotation_intents],
         set(account.positions),
@@ -409,7 +427,7 @@ def generate_daily_list(
     shadow_ctx.params.update(ctx.params)
 
     _ranked, admitted = select_entries(
-        shadow_ctx, modules=modules, events=events, exited_symbols=exited,
+        shadow_ctx, modules=modules, events=events, exited_symbols=executable_exits,
         portfolio_halt_new=bool(ctx.params.get("_portfolio_halt_new")),
     )
 
@@ -443,6 +461,7 @@ def generate_daily_list(
             "sellable_qty": sellable,
             "executable": intent.symbol in executable_exits,
             "reason": intent.reason,
+            "module_ref": intent.module_ref,
             "ref_price": price,
             "est_price": round(price * (1 - slip), 4) if price else None,
             "tradability": _card_dict(card),
@@ -469,6 +488,8 @@ def generate_daily_list(
         card = cards.get((panel.dates[t_idx], intent.symbol))
         buy_list.append({
             "symbol": intent.symbol,
+            "reason": intent.reason,
+            "module_ref": intent.module_ref,
             "qty": qty_est,
             "ref_price": price,
             "est_price": round(price * (1 + slip), 4) if price else None,
@@ -487,6 +508,14 @@ def generate_daily_list(
         "gate_log": ctx.gate_log,
         "cash_est": round(shadow.cash, 2),
         "heat": None if shadow_view.heat() is None else round(shadow_view.heat(), 2),
+        "pending_exits": [
+            {
+                "symbol": i.symbol, "decision_date": i.decision_date.isoformat(),
+                "source": i.source, "reason": i.reason, "module_ref": i.module_ref,
+            }
+            for i in sells
+        ],
+        "terminal_events": [terminal_event] if terminal_event else [],
         "caveats": [
             *freshness_caveats,
             *min_order_caveats,
@@ -522,9 +551,11 @@ def generate_daily_list(
         run_params={
             "list_date": day.isoformat(), "as_of": as_of.isoformat(),
             "revision_id": revision_id, "revision_kind": revision_kind,
+            "score_execution": score_execution,
         },
         data_version=gateway.data_version("qfq"),
     )
+    store.record_gate_log(ctx.gate_log)
     store.finish_run(status="finished")
     target_json = json.dumps(target, ensure_ascii=False, sort_keys=True)
 
@@ -583,6 +614,31 @@ def build_shadow_account(account: Account, *, exited: set[str], close_prices: di
     return shadow, executable
 
 
+def _load_pending_live_exits(db, *, strategy_version_id, user_id, positions):
+    with db.connect() as conn:
+        row = conn.execute(
+            """SELECT target_json FROM portfolio_live_list_revisions
+               WHERE strategy_version_id=? AND user_id=?
+               ORDER BY created_at DESC,revision_id DESC LIMIT 1""",
+            (strategy_version_id, int(user_id)),
+        ).fetchone()
+    if row is None:
+        return []
+    pending = json.loads(row["target_json"]).get("pending_exits") or []
+    out = []
+    for item in pending:
+        symbol = str(item.get("symbol") or "")
+        if symbol not in positions:
+            continue  # 真实手工卖出后持仓消失，pending 才清除
+        out.append(ExitOrderIntent(
+            symbol=symbol, decision_date=pd.Timestamp(item["decision_date"]).date(),
+            fill_mode="tail", source=str(item.get("source") or "portfolio"),
+            reason=str(item.get("reason") or "pending_exit"),
+            module_ref=str(item.get("module_ref") or ""),
+        ))
+    return out
+
+
 def _live_universe_symbols(db, config, held_symbols: set[str] | None = None) -> list[str]:
     """实盘清单的取数标的集：universe 池 ∪ 当前持仓（持仓掉出 universe 也必须
     在面板里——否则止损评估静默失管，评审 B-P1-3）。元数据经 L1.5 门面。"""
@@ -633,18 +689,15 @@ def reconcile_daily_list(db, *, list_date: str, strategy_version_id: str, user_i
         }
         for side, rows in (("buy", day_buys), ("sell", day_sells))
         for t in rows
-        if current_revision and t.get(f"{side}_revision_id")
-        and t.get(f"{side}_revision_id") != current_revision
+        if current_revision and t.get(f"{side}_revision_id") != current_revision
     ]
     eligible_buys = [
         t for t in day_buys
-        if not current_revision or not t.get("buy_revision_id")
-        or t["buy_revision_id"] == current_revision
+        if not current_revision or t.get("buy_revision_id") == current_revision
     ]
     eligible_sells = [
         t for t in day_sells
-        if not current_revision or not t.get("sell_revision_id")
-        or t["sell_revision_id"] == current_revision
+        if not current_revision or t.get("sell_revision_id") == current_revision
     ]
     buy_by_symbol = {str(t["symbol"]).upper(): t for t in eligible_buys}
     sell_by_symbol = {str(t["symbol"]).upper(): t for t in eligible_sells}

@@ -3,13 +3,51 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import os
+import secrets
+from pathlib import Path
 import json
 from datetime import datetime, timezone
 
 from research import experiments, lifecycle, runs as runs_mod, verdict
 from research.ledger import loads
 
-PROJECTION_VERSION = "research_evidence.v1"
+PROJECTION_VERSION = "research_evidence.v2"
+
+
+def _signing_key(db) -> tuple[bytes, str]:
+    digest = hashlib.sha256(str(db.db_path).encode("utf-8")).hexdigest()[:12]
+    path = Path(db.db_path).parent / f".evidence-signing-{digest}.key"
+    try:
+        key = path.read_bytes()
+    except FileNotFoundError:
+        if getattr(db, "readonly", False):
+            raise RuntimeError(
+                "evidence signing key is not initialized; initialize through the writable research service"
+            )
+        key = secrets.token_bytes(32)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(key)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+        except FileExistsError:
+            key = path.read_bytes()
+    if len(key) != 32:
+        raise RuntimeError(f"invalid evidence signing key file: {path}")
+    return key, hashlib.sha256(key).hexdigest()[:16]
+
+
+def ensure_evidence_signing_key(db) -> str:
+    """可写 ResearchService bootstrap 的显式初始化；不修改证据数据库。"""
+    _key, key_id = _signing_key(db)
+    return key_id
 EXPERIMENT_SECTIONS = (
     "spec", "verdict", "evidence", "warnings", "report", "runs",
     "fills", "orders", "unfilled", "positions", "nav", "gate_log",
@@ -38,13 +76,18 @@ def canonical_bytes(value) -> bytes:
     ).encode("utf-8")
 
 
-def content_hash(value) -> str:
-    return hashlib.sha256(canonical_bytes(value)).hexdigest()
+def content_hash(value, projection_version: str | None = None) -> str:
+    version = projection_version or PROJECTION_VERSION
+    return hashlib.sha256(canonical_bytes({
+        "projection_version": version, "content": value,
+    })).hexdigest()
 
 
 class EvidenceService:
     def __init__(self, db) -> None:
         self.db = db
+        if not getattr(db, "readonly", False):
+            ensure_evidence_signing_key(db)
 
     def _latest(self, experiment_id):
         return verdict.canonical_verdict(verdict.list_verdicts(self.db, experiment_id))
@@ -65,6 +108,7 @@ class EvidenceService:
             "unfilled": EngineStore.load_unfilled,
             "positions": EngineStore.load_positions,
             "nav": EngineStore.load_nav,
+            "gate_log": EngineStore.load_gate_log,
         }
         return loaders[section](db, run_id)
 
@@ -74,7 +118,8 @@ class EvidenceService:
             raise ValueError(f"experiment not found: {experiment_id}")
         latest = self._latest(experiment_id)
         if section == "spec":
-            return experiment
+            excluded = {"verdicts", "protocol_link"}
+            return {k: v for k, v in experiment.items() if k not in excluded}
         if section == "verdict":
             excluded = {
                 "baseline_json", "evidence_json", "warnings_json", "report_json",
@@ -90,9 +135,10 @@ class EvidenceService:
         if section == "runs":
             return runs_mod.list_runs(self.db, experiment_id)
         if section == "gate_log":
-            report = (latest or {}).get("report") or {}
-            full = report.get("full_run_report") or {}
-            return full.get("gate_log") or []
+            out = []
+            for run_id in self._engine_run_ids(experiment_id):
+                out.extend(self._run_rows(self.db, run_id, "gate_log"))
+            return out
         out = []
         for run_id in self._engine_run_ids(experiment_id):
             out.extend(self._run_rows(self.db, run_id, section))
@@ -107,12 +153,7 @@ class EvidenceService:
         if section in ("spec", "runs"):
             return run
         if section == "gate_log":
-            with self.db.connect() as conn:
-                row = conn.execute(
-                    "SELECT experiment_id FROM research_runs WHERE engine_run_id=? ORDER BY id LIMIT 1",
-                    (run_id,),
-                ).fetchone()
-            return self._experiment_section(row["experiment_id"], "gate_log") if row else []
+            return self._run_rows(self.db, run_id, "gate_log")
         return self._run_rows(self.db, run_id, section)
 
     def _experiment_for_run(self, run_id):
@@ -178,6 +219,8 @@ class EvidenceService:
             "issued_at": datetime.now(timezone.utc).isoformat(),
             "issuer": "evidence_service",
         }
+        _key, receipt["key_id"] = _signing_key(self.db)
+        receipt["signature"] = self._sign(receipt)
         return {
             **request, "content": page_content, "next_cursor": next_cursor,
             "source_evidence_hash": source_hash, "returned_content_hash": returned_hash,
@@ -207,6 +250,15 @@ class EvidenceService:
             raise ValueError("invalid evidence receipt issuer")
         if receipt.get("projection_version") != PROJECTION_VERSION:
             raise ValueError("stale evidence receipt projection")
+        expected_signature = self._sign({k: v for k, v in receipt.items() if k != "signature"})
+        if not hmac.compare_digest(str(receipt.get("signature") or ""), expected_signature):
+            raise ValueError("evidence receipt signature mismatch")
+        try:
+            issued = datetime.fromisoformat(str(receipt.get("issued_at") or ""))
+        except ValueError as exc:
+            raise ValueError("evidence receipt issued_at is invalid") from exc
+        if issued.tzinfo is None:
+            raise ValueError("evidence receipt issued_at must be timezone-aware")
         if receipt.get("run_id"):
             page = self.get_run_evidence(
                 receipt["run_id"], receipt["section"], receipt.get("cursor"), receipt.get("limit", 100)
@@ -224,6 +276,12 @@ class EvidenceService:
             if receipt.get(key) != expected.get(key):
                 raise ValueError(f"evidence receipt {key} hash/locator mismatch")
         return True
+
+    def _sign(self, receipt: dict) -> str:
+        key, key_id = _signing_key(self.db)
+        if receipt.get("key_id") != key_id:
+            raise ValueError("evidence receipt signing key id mismatch")
+        return hmac.new(key, canonical_bytes(receipt), hashlib.sha256).hexdigest()
 
     def project_experiment(self, experiment_id: str, *, current: bool = False) -> dict:
         detail = experiments.get_experiment_detail(self.db, experiment_id)

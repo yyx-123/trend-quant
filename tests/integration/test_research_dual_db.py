@@ -146,8 +146,10 @@ execution: {{module: tail_session@1, params: {{slippage_base: {slip}, slippage_t
 """, registry)["id"])
     exp = _experiment(
         research, registry, session, topic, "head_to_head@1",
-        {"base": versions[0], "ref": versions[1],
-         "window": ["2023-03-01", "2023-12-29"]}, "对拍双库",
+            {"base": versions[0], "ref": versions[1],
+             "window": ["2023-03-01", "2023-12-29"],
+             "universe_provenance": "legacy_replay",
+             "universe_reason": "复现测试已冻结的显式单标的对拍基线"}, "对拍双库",
     )
     result = run_experiment(research, exp["id"], registry=registry, market_db=market)
     assert "suggested_verdict" in result

@@ -31,6 +31,56 @@ class StrategyConfigError(ValueError):
         super().__init__("; ".join(self.errors))
 
 
+def validate_strategy_preflight(config: "StrategyConfig") -> dict:
+    """跨槽硬冲突在回测/live/研究入口前失败，不靠运行期静默降级。"""
+    sizing = config.slots.get("sizing")
+    risk = config.slots.get("position_risk")
+    names = []
+    if risk and risk.module:
+        names.append(risk.module.split("@", 1)[0])
+        names.extend(
+            str((item.get("module") if isinstance(item, dict) else item) or "").split("@", 1)[0]
+            for item in (risk.params.get("members") or [])
+        )
+    stop_less = {"none", "time_stop", "breakeven", "ulcer_profit"}
+    has_stop = any(name and name not in stop_less and name not in ("any_of", "all_of") for name in names)
+    errors = []
+    if sizing and sizing.module and sizing.module.startswith("equal_risk@") and not has_stop:
+        errors.append("equal_risk requires a position_risk module with a valid stop estimate")
+    if any(g.module and g.module.startswith("heat_cap@") for g in config.gates) and not has_stop:
+        errors.append("heat_cap requires position_risk with a valid stop estimate")
+    if errors:
+        raise StrategyConfigError(errors)
+    return score_execution_preflight(config)
+
+
+def score_execution_preflight(config: "StrategyConfig") -> dict:
+    rank = config.slots.get("rank")
+    execution = config.slots.get("execution")
+    own_momentum = bool(execution and execution.module and execution.module.startswith("buffered_rotation@"))
+    rank_name = (rank.module or "").split("@", 1)[0] if rank else ""
+    rank_scores = {
+        "by_momentum": ("price_momentum", "last"),
+        "by_er": ("efficiency_ratio", "last"),
+        "by_slope_r2": ("trend_quality", "last"),
+        "by_freshness": ("event_freshness", "event_date_order"),
+        "random": ("random", "random_permutation"),
+    }
+    score_name, missing_policy = rank_scores.get(rank_name, ("unknown", "unknown"))
+    score_supported = rank_name in rank_scores
+    return {
+        "rank_module": rank.module if rank else None,
+        "execution_module": execution.module if execution else None,
+        "score_source": "own_momentum" if own_momentum else "upstream_rank",
+        "uses_upstream_rank": not own_momentum,
+        "uses_own_momentum": own_momentum,
+        "score_name": score_name,
+        "score_consistent": own_momentum or score_supported,
+        "missing_policy": missing_policy,
+        "rank_result_supported": rank_name == "by_momentum",
+    }
+
+
 @dataclass(frozen=True)
 class SlotBinding:
     """单槽绑定：模块引用 + 已校验参数。module=None 表示该槽为空（none）。"""

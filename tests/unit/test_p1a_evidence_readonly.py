@@ -242,3 +242,32 @@ def test_cli_readonly_commands_do_not_bootstrap_or_create_sessions(tmp_path):
             for table in before
         }
     assert after == before
+
+
+def test_valid_receipt_verifies_in_two_independent_python_processes(test_db):
+    _base_db(test_db)
+    root = Path(__file__).resolve().parents[2]
+    issue_code = (
+        "import json,sys; from data.storage.db import Database; "
+        "from research.evidence_service import EvidenceService; "
+        "db=Database(sys.argv[1],schema_profile='research'); "
+        "print(json.dumps(EvidenceService(db).get_experiment_evidence('E9000','warnings')['receipt']))"
+    )
+    issued = subprocess.run(
+        [sys.executable, "-c", issue_code, str(test_db.db_path)],
+        cwd=root, capture_output=True, text=True, check=True,
+    )
+    receipt_path = test_db.db_path.parent / "receipt.json"
+    receipt_path.write_text(issued.stdout.strip().splitlines()[-1], encoding="utf-8")
+    verify_code = (
+        "import json,sys; from pathlib import Path; from data.storage.db import Database; "
+        "from research.evidence_service import EvidenceService; "
+        "db=Database(sys.argv[1],schema_profile='research'); "
+        "receipt=json.loads(Path(sys.argv[2]).read_text()); "
+        "print(EvidenceService(db).verify_receipt(receipt))"
+    )
+    verified = subprocess.run(
+        [sys.executable, "-c", verify_code, str(test_db.db_path), str(receipt_path)],
+        cwd=root, capture_output=True, text=True, check=True,
+    )
+    assert verified.stdout.strip().splitlines()[-1] == "True"

@@ -404,7 +404,8 @@ def compute_tradability(
             if not is_trading_arr[i]:
                 continue
             st_status = st_status_map.get((symbol, day.isoformat()), "unknown")
-            if st_status == "st" and asset_type != "etf" and np.isfinite(base[i]) and not no_limit[i]:
+            st_uses_five_pct = st_status == "st" and asset_type != "etf" and float(limit_pct_arr[i]) < 0.20
+            if st_uses_five_pct and np.isfinite(base[i]) and not no_limit[i]:
                 limit_up[i] = _round_tick_vec(np.asarray(base[i] * 1.05), tick)
                 limit_down[i] = _round_tick_vec(np.asarray(base[i] * 0.95), tick)
                 is_limit_up[i] = bool(close_ok[i] and close_rounded[i] >= limit_up[i])

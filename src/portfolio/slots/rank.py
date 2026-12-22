@@ -12,6 +12,15 @@ import numpy as np
 from core.indicators import efficiency_ratio
 from portfolio.registry import REGISTRY, ModuleSpec
 from portfolio.slots.signal import SignalEvent
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True, slots=True)
+class RankResult:
+    events: list[SignalEvent]
+    scores: dict[str, float] = field(default_factory=dict)
+    score_name: str = ""
+    missing_policy: str = "last"
 
 
 def _event_day(ctx, event: SignalEvent) -> int:
@@ -64,12 +73,17 @@ class ByErRank:
 
 
 class ByMomentumRank:
+    uses_upstream_rank = False
+    uses_own_momentum = True
     """N 日动量降序。params: lookback=20。"""
 
     def __init__(self, params: dict) -> None:
         self.lookback = int(params.get("lookback", 20))
 
     def rank(self, ctx, candidates: list[SignalEvent]) -> list[SignalEvent]:
+        return self.rank_result(ctx, candidates).events
+
+    def rank_result(self, ctx, candidates):
         def mom(e: SignalEvent) -> float:
             series = ctx.panel.series(e.symbol, "close")
             if len(series) <= self.lookback:
@@ -80,7 +94,8 @@ class ByMomentumRank:
                 return -np.inf
             return last / base - 1.0
 
-        return sorted(candidates, key=lambda e: (-mom(e), e.symbol))
+        ordered = sorted(candidates, key=lambda e: (-mom(e), e.symbol))
+        return RankResult(ordered, {e.symbol: mom(e) for e in ordered}, "price_momentum")
 
 
 class BySlopeR2Rank:

@@ -84,6 +84,7 @@ class EngineStore:
         self._unfilled: list[tuple] = []
         self._positions: list[tuple] = []
         self._nav: list[tuple] = []
+        self._gate_log: list[tuple] = []
 
     # ------------------------------------------------------------------
     def begin_run(
@@ -210,6 +211,14 @@ class EngineStore:
             )
         )
 
+    def record_gate_log(self, rows: list[dict]) -> None:
+        for row in rows:
+            self._gate_log.append((
+                self.run_id, str(row.get("date") or ""), str(row.get("gate") or ""),
+                str(row.get("symbol") or ""), str(row.get("reason") or ""),
+                json.dumps(row, ensure_ascii=False, sort_keys=True),
+            ))
+
     # ------------------------------------------------------------------
     def finish_run(self, *, status: str = "finished", error: str | None = None) -> None:
         """缓冲子记录单事务落库 + 运行状态收口。"""
@@ -255,6 +264,13 @@ class EngineStore:
                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
                     self._nav,
                 )
+            if self._gate_log:
+                conn.executemany(
+                    """INSERT INTO engine_gate_log
+                       (run_id,date,gate,symbol,reason,payload_json)
+                       VALUES (?,?,?,?,?,?)""",
+                    self._gate_log,
+                )
             conn.execute(
                 """UPDATE engine_runs
                    SET status = ?, finished_at = datetime('now','localtime'), error = ?
@@ -294,6 +310,14 @@ class EngineStore:
         with db.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM engine_unfilled WHERE run_id = ? ORDER BY id", (run_id,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    @staticmethod
+    def load_gate_log(db, run_id: str) -> list[dict]:
+        with db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM engine_gate_log WHERE run_id=? ORDER BY id", (run_id,)
             ).fetchall()
         return [dict(r) for r in rows]
 

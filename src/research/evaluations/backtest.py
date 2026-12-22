@@ -959,6 +959,7 @@ def _assemble_result(db, experiment, spec, base_ref, resolved_yaml, is_creation,
             positions_snapshots=portfolio_service.load_positions(db, exp_result["run_id"]),
             slot_limit=_slot_limit,
             round_trips=exp_result.get("round_trips"),
+            terminal_events=exp_result.get("terminal_events"),
         )
     report = {
         "spec": spec,

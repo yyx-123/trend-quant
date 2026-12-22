@@ -174,6 +174,8 @@ def main() -> int:
 
     p = sub.add_parser("coverage")
     p.add_argument("--topic", required=True)
+    p.add_argument("--full", action="store_true")
+    p.add_argument("--out", default=None)
 
     p = sub.add_parser("review-input")
     p.add_argument("--topic", required=True)
@@ -380,7 +382,7 @@ def main() -> int:
         print(json.dumps({"ok": True, "protocol": protocol}, ensure_ascii=False))
         return 0
     if args.cmd == "coverage":
-        print(json.dumps(service.coverage_topic(topic_id=args.topic), ensure_ascii=False))
+        _emit_json(service.coverage_topic(topic_id=args.topic, full=args.full), args.out)
         return 0
     if args.cmd == "review-input":
         try:

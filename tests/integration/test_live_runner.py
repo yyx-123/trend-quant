@@ -93,9 +93,10 @@ def test_generate_and_reconcile(market, registry):
     if target["buys"]:
         first = target["buys"][0]
         market.create_manual_trade(
-            user["id"], first["symbol"], "2024-03-15",
-            round(first["ref_price"] * 1.004, 4), first["qty"],
-        )
+                user["id"], first["symbol"], "2024-03-15",
+                round(first["ref_price"] * 1.004, 4), first["qty"],
+                live_revision_id=target2["revision_id"],
+            )
         rec2 = reconcile_daily_list(
             market, list_date="2024-03-15", strategy_version_id=versions["base-v1"],
             user_id=user["id"],

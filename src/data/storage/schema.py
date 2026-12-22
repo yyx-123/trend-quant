@@ -10,7 +10,7 @@ SCHEMA_CORE = frozenset({
     "market_data_raw", "market_data_qfq",
     "market_data_raw_weekly", "market_data_qfq_weekly",
     "market_data_raw_monthly", "market_data_qfq_monthly",
-    "trend_rolling_daily", "ex_factors", "instrument_metadata", "stock_st_daily", "stock_st_coverage",
+    "trend_rolling_daily", "ex_factors", "instrument_metadata", "instrument_metadata_history", "stock_st_daily", "stock_st_coverage",
     "instrument_categories", "stock_industry", "etf_constituents",
     "job_runs", "data_versions", "app_config",
     "dashboard_snapshot", "trend_param_sets", "indicator_daily", "trend_daily",
@@ -18,7 +18,7 @@ SCHEMA_CORE = frozenset({
 
 _ENGINE_TABLES = frozenset({
     "engine_runs", "engine_orders", "engine_fills", "engine_unfilled",
-    "engine_positions", "engine_daily_nav", "gateway_audit",
+    "engine_positions", "engine_daily_nav", "engine_gate_log", "gateway_audit",
 })
 _STRATEGY_TABLES = frozenset({"portfolio_strategies", "portfolio_strategy_versions"})
 
@@ -42,7 +42,7 @@ SCHEMA_MARKET_SNAPSHOT = frozenset({
     "market_data_raw", "market_data_qfq",
     "market_data_raw_weekly", "market_data_qfq_weekly",
     "market_data_raw_monthly", "market_data_qfq_monthly",
-    "trend_rolling_daily", "ex_factors", "instrument_metadata", "stock_st_daily", "stock_st_coverage",
+    "trend_rolling_daily", "ex_factors", "instrument_metadata", "instrument_metadata_history", "stock_st_daily", "stock_st_coverage",
     "instrument_categories", "stock_industry", "etf_constituents",
     "data_versions", "app_config", "trend_param_sets", "indicator_daily",
     "trend_daily",
