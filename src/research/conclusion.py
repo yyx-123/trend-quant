@@ -76,6 +76,7 @@ def build_conclusion_summary(db, topic_id: str) -> dict:
     excluded = 0   # 未产出可比 p 的实验数（R23A-F4）
     dir_hits = 0
     dir_total = 0
+    performance_grades: list[str] = []
     # 复现（is_reproduction=1）**不进家族**（T001 核查 N8 收口）：N8 放开"已关
     # 课题可 rerun"时的安全论证是"复现行只更新审计面、结论面不动"，但本摘要此前
     # 没有复现过滤——T001 在今天复算会因 E0011（rejected）把建议分级从
@@ -114,6 +115,9 @@ def build_conclusion_summary(db, topic_id: str) -> dict:
         for w in loads(v.get("warnings_json"), []):
             warnings_counter[w.split("(")[0]] += 1
         evidence_all = loads(v.get("evidence_json"), {})
+        for grade_key in ("performance_grade", "performance_grade_a", "performance_grade_b"):
+            if evidence_all.get(grade_key):
+                performance_grades.append(str(evidence_all[grade_key]))
         stats = evidence_all.get("stats") or {}
         paired = stats.get("paired") or {}
         p_val = None
@@ -177,7 +181,16 @@ def build_conclusion_summary(db, topic_id: str) -> dict:
 
     import numpy as np
 
+    found_excellent = "excellent" in performance_grades
+    found_qualified = found_excellent or "qualified" in performance_grades
     return {
+        "found_qualified": found_qualified,
+        "found_excellent": found_excellent,
+        "performance_grades": dict(Counter(performance_grades)),
+        "performance_note": (
+            "已找到合格/优秀策略候选；仍不等于 production_ready"
+            if found_qualified else "截至现在，未找到合格/优秀的可实盘策略"
+        ),
         "verdict_counts": dict(counts),
         "effect_sizes": {
             "n": len(effects),

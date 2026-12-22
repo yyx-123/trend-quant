@@ -578,21 +578,17 @@ def test_recompute_campaign_uses_the_service_topics_dir(test_db, registry, topic
 
 
 def test_primary_horizon_default_is_module_aware(test_db, registry, topic, human_session):
-    """V8 阻断 2：只有**声明了** `primary_horizon` 的模块才现算 `horizons[0]`。
-
-    给未声明该字段的 bucket_analysis 注入它，会让键集与省略形态不同 →
-    同 subject_key 的第二个分桶实验被判 similar_to（整类实验被误杀）。
-    """
+    """event/bucket 均声明主期限；仅单期限允许省略后展开。"""
     from research.experiments import _expand_platform_defaults
 
     bucket = _expand_platform_defaults(
-        {"signal_module": "macd_cross@1", "feature": "atr_pct", "horizons": [10, 20]},
+        {"signal_module": "macd_cross@1", "feature": "atr_pct", "horizons": [20]},
         "bucket_analysis@1",
     )
-    assert "primary_horizon" not in bucket, "bucket_analysis 未声明 primary_horizon"
+    assert bucket["primary_horizon"] == 20
 
     event = _expand_platform_defaults(
-        {"event": "macd_cross@1", "horizons": [5, 10, 20]}, "event_study@1",
+        {"event": "macd_cross@1", "horizons": [5]}, "event_study@1",
     )
     assert event["primary_horizon"] == 5, "event_study 的缺省 = horizons[0]（runner 语义）"
 

@@ -128,6 +128,12 @@ def test_worker_executes_queued_experiments(env):
         from research import runs as runs_mod
 
         assert runs_mod.list_runs(db, exps[0]["id"])
+        evidence = verdict.latest_verdict(db, exps[0]["id"])["evidence"]
+        assert evidence["performance_grade"] in {
+            "below_potential", "potential", "qualified", "excellent", "unknown",
+        }
+        assert evidence["position_count_series"]
+        assert evidence["stats"]["dsr_gate_binding"] is False
     finally:
         worker.stop()
 
@@ -483,6 +489,15 @@ execution: {{module: tail_session@1, params: {{slippage_base: 0.002, slippage_ta
     assert v["baseline"]["kind"] == "strategy"
     assert v["evidence"]["paired"]["n_days"] > 100
     assert v["evidence"]["paired"]["delta_sharpe_band"] is not None
+    assert v["evidence"]["performance_grade_a"] in {
+        "below_potential", "potential", "qualified", "excellent", "unknown",
+    }
+    assert v["evidence"]["performance_grade_b"] in {
+        "below_potential", "potential", "qualified", "excellent", "unknown",
+    }
+    assert v["evidence"]["position_count_series_a"]
+    assert v["evidence"]["position_count_series_b"]
+    assert v["evidence"]["dsr_gate_binding"] is False
 
 
 def test_append_experiment_to_topic(env):

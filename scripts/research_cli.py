@@ -241,9 +241,7 @@ def main() -> int:
         session = service.default_human_session()
 
     if args.cmd == "library":
-        from portfolio.seed import list_library
-
-        print(json.dumps({"ok": True, **list_library(service.db)}, ensure_ascii=False))
+        print(json.dumps({"ok": True, **service.list_library()}, ensure_ascii=False))
         return 0
     if args.cmd == "modules":
         print(json.dumps({

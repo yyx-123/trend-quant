@@ -102,6 +102,7 @@ def run_distribution(db, experiment: dict, ctx: dict) -> dict:
             }
 
     evidence = {
+        "performance_grade": "not_applicable",
         "metric": metric,
         "n": len(values),
         "mean": float(np.mean(values)) if len(values) else None,

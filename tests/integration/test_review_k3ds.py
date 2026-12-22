@@ -145,6 +145,10 @@ def test_walk_forward_end_to_end(env):
     wf = v["evidence"].get("walk_forward")
     assert wf is not None and wf["n_folds"] == 2
     assert len(wf["folds"]) == 2
+    assert all("performance_grade" in fold for fold in wf["folds"])
+    assert all("base_performance_grade" in fold for fold in wf["folds"])
+    assert v["evidence"]["performance_grade"] == "not_applicable"
+    assert v["evidence"]["performance_grade_scope"] == "folds_only"
     # 拼接序列带真实日期（不再是 oos-i 占位）
     assert v["report"]["full_run_report"] is None  # 无单 run 报告（拼接路径）
     assert v["evidence"]["experiment_summary"]["turnover"] is None  # 显式不可用

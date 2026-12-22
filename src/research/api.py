@@ -313,8 +313,24 @@ class ResearchService:
 
     def get_strategy_version(self, version_id: str) -> dict | None:
         from portfolio import library
+        from research.performance import decorate_strategy_version
 
-        return library.get_version(self.db, version_id)
+        return decorate_strategy_version(self.db, library.get_version(self.db, version_id))
+
+    def list_library(self) -> dict:
+        from portfolio.seed import list_library
+
+        payload = list_library(self.db)
+        for strategy in payload["strategies"]:
+            for index, version in enumerate(strategy["versions"]):
+                detail = self.get_strategy_version(version["id"]) or {}
+                strategy["versions"][index] = {
+                    **version,
+                    "performance_grade": detail.get("performance_grade", "unknown"),
+                    "research_candidate": detail.get("research_candidate", False),
+                    "production_ready": False,
+                }
+        return payload
 
     def search_ledger(
         self, *, subject_key: str | None = None, topic_id: str | None = None,
@@ -348,6 +364,24 @@ class ResearchService:
                 "holdout_touched": bool(exp.get("holdout_touched")),
                 "is_reproduction": bool(exp.get("is_reproduction")),
                 "error": exp.get("error"),
+                "performance_grade": (
+                    None if latest is None else (latest.get("evidence") or {}).get("performance_grade")
+                ),
+                "performance_grade_a": (
+                    None if latest is None else (latest.get("evidence") or {}).get("performance_grade_a")
+                ),
+                "performance_grade_b": (
+                    None if latest is None else (latest.get("evidence") or {}).get("performance_grade_b")
+                ),
+                "experiment_summary": (
+                    None if latest is None else (latest.get("evidence") or {}).get("experiment_summary")
+                ),
+                "actual_positions": (
+                    None if latest is None else (latest.get("evidence") or {}).get("actual_positions")
+                ),
+                "average_exposure": (
+                    None if latest is None else (latest.get("evidence") or {}).get("average_exposure")
+                ),
             })
         return out
 

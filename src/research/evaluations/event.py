@@ -94,9 +94,11 @@ def _spec_errors(spec: dict, ctx: dict) -> list[str]:
         errors.append("spec.horizons must be positive ints")
     # primary_horizon ∈ horizons：写错时 runner 静默取空 dict
     # → 判定永远 inconclusive 的"假 inconclusive"必须在入口拦住
-    primary = spec.get("primary_horizon")
-    if primary is not None and horizons and int(primary) not in [int(h) for h in horizons]:
-        errors.append(f"spec.primary_horizon must be one of horizons {horizons}, got {primary}")
+    if horizons:
+        try:
+            resolve_primary_horizon(spec)
+        except ValueError as exc:
+            errors.append(str(exc))
     if spec.get("expect", "positive") not in ("positive", "negative"):
         errors.append("spec.expect must be positive|negative")
     if spec.get("event_side", "entry") not in ("entry", "exit", "both"):
@@ -128,7 +130,7 @@ def run_event_study(db, experiment: dict, ctx: dict) -> dict:
     spec = json.loads(experiment["spec_json"]) if isinstance(experiment["spec_json"], str) else experiment["spec_json"]
     event_ref, event_params = parse_event_spec(spec.get("event"))
     horizons = [int(h) for h in spec.get("horizons", [5, 10, 20])]
-    primary_h = int(spec.get("primary_horizon", horizons[0]))
+    primary_h = resolve_primary_horizon(spec)
     expect = str(spec.get("expect", "positive"))
     # DS-P1-4：context_filter 是研究问题的定义（样本选择口径）——实现，不再静默忽略；
     # K3-P2-3：event_side 支持研究 exit 侧事件（"跌破 MA20"类研究）
@@ -388,6 +390,7 @@ def run_event_study(db, experiment: dict, ctx: dict) -> dict:
 
     # 判定：主 horizon 的 delta_mean 方向 + bootstrap 噪声带（簇口径，见下）
     evidence = {
+        "performance_grade": "not_applicable",
         "per_horizon": {str(h): per_h[h] for h in horizons},
         "path_stats": path,
         "regime_split": regime_split,
@@ -500,6 +503,20 @@ def run_event_study(db, experiment: dict, ctx: dict) -> dict:
             "window_kind": "holdout" if touched else "sample", "holdout_touched": touched,
         }],
     }
+
+
+def resolve_primary_horizon(spec: dict) -> int:
+    horizons = [int(h) for h in spec.get("horizons") or []]
+    primary = spec.get("primary_horizon")
+    if primary is None:
+        if len(horizons) > 1:
+            raise ValueError("spec.primary_horizon is required for multiple horizons")
+        if horizons:
+            return horizons[0]
+        raise ValueError("spec.primary_horizon requires non-empty horizons")
+    if int(primary) not in horizons:
+        raise ValueError(f"spec.primary_horizon must be one of horizons {horizons}, got {primary}")
+    return int(primary)
 
 
 def build_module() -> EvaluationModule:

@@ -167,7 +167,7 @@ def test_event_evidence_records_design_effect(market, registry):
     env = _env(market, registry)
     spec = {"base": env["versions"]["base-v1"],
             "diff": [{"slot": "signal", "from": "macd_cross@1", "to": "ma_cross@1"}],
-            "event": "macd_cross@1", "horizons": [5, 10, 20],
+            "event": "macd_cross@1", "horizons": [5, 10, 20], "primary_horizon": 10,
             "window": ["2022-06-01", "2023-06-01"], "expect": "positive"}
     exp = experiments.propose_experiment(
         market, session_id=env["session"]["session_id"], title="event 簇口径",

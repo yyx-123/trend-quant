@@ -31,6 +31,8 @@ def _spec_errors(spec: dict, ctx: dict) -> list[str]:
             errors.append(f"spec.{field} must be <id>@<version>, got {value!r}")
     if base and ref and base == ref:
         errors.append("spec.base and spec.ref must differ")
+    if float(spec.get("initial_capital", 1_000_000)) != 1_000_000:
+        errors.append("spec.initial_capital must be 1000000 for comparable performance grading")
     db = ctx.get("db")
     if db is not None and not errors:
         from portfolio.library import get_version
@@ -134,7 +136,7 @@ def run_head_to_head(db, experiment: dict, ctx: dict) -> dict:
     # 这里复用与 backtest 完全相同的配对统计（同一函数、同一 n_trials 语义），
     # 判定阈值也走 verdict_rules 的单一真源。
     from research.stats.paired import paired_sharpe_comparison
-    from research.verdict_rules import load_rules, paired_gate_ok
+    from research.verdict_rules import dsr_gate_binding, load_rules, paired_gate_ok
 
     paired_stats = paired_sharpe_comparison(
         ra, rb, n_trials=max(int(experiment.get("attempt_index") or 1), 1)
@@ -189,6 +191,7 @@ def run_head_to_head(db, experiment: dict, ctx: dict) -> dict:
         return float(a_val - b_val)
 
     evidence = {
+        "dsr_gate_binding": dsr_gate_binding(_rules),
         "deltas": {
             "delta_annual_return": _d("delta_annual_return",
                                      summary_a["annual_return"], summary_b["annual_return"]),
@@ -210,6 +213,24 @@ def run_head_to_head(db, experiment: dict, ctx: dict) -> dict:
             "gate": "paired",
         },
     }
+    from research.performance import (
+        performance_grade, position_count_series, position_count_stats,
+    )
+
+    positions_a = portfolio_service.load_positions(db, result_a["run_id"])
+    positions_b = portfolio_service.load_positions(db, result_b["run_id"])
+    counts_a = position_count_series(positions_a, result_a["daily_nav"])
+    counts_b = position_count_series(positions_b, result_b["daily_nav"])
+    evidence.update({
+        "performance_grade_a": performance_grade(summary_a, counts_a, "head_to_head@1"),
+        "performance_grade_b": performance_grade(summary_b, counts_b, "head_to_head@1"),
+        "position_count_series_a": counts_a,
+        "position_count_series_b": counts_b,
+        "actual_positions_a": position_count_stats(counts_a),
+        "actual_positions_b": position_count_stats(counts_b),
+        "average_exposure_a": float(np.mean([r.get("exposure", 0.0) for r in result_a["daily_nav"]])),
+        "average_exposure_b": float(np.mean([r.get("exposure", 0.0) for r in result_b["daily_nav"]])),
+    })
     warnings = [
         "survivorship_bias(universe 为当前池穿越历史)",
         # 长窗口三注记（§6.6.4 对全部评估模块生效，此前漏接）

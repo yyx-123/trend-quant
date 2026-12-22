@@ -37,6 +37,27 @@ def daily_returns(nav_rows: list[dict]) -> pd.Series:
     return pd.Series(df["equity"].pct_change().to_numpy(), index=df["date"])
 
 
+def position_count_series(positions: list[dict], nav_rows: list[dict]) -> list[dict]:
+    """实际持仓数；独立于 slot_limit，空仓日按 NAV 日期轴补零。"""
+    by_day: dict[str, set] = {}
+    for row in positions or []:
+        day = str(row.get("date") or "")[:10]
+        by_day.setdefault(day, set()).add(str(row.get("symbol") or ""))
+    axis = [str(r.get("date") or "")[:10] for r in nav_rows or []]
+    if not axis:
+        axis = sorted(by_day)
+    return [{"date": day, "count": len(by_day.get(day, set()))} for day in axis]
+
+
+def position_count_stats(series: list[dict]) -> dict:
+    values = [int(r["count"]) for r in series or []]
+    return {
+        "min": min(values) if values else None,
+        "max": max(values) if values else None,
+        "mean": float(np.mean(values)) if values else None,
+    }
+
+
 def benchmark_relative(nav_rows: list[dict], bench_nav_rows: list[dict]) -> dict:
     """相对基准统计（两序列按日期对齐后计算）。"""
     rp = daily_returns(nav_rows).dropna()
@@ -356,6 +377,11 @@ def build_report(
         gate_by_name[g["gate"]] = gate_by_name.get(g["gate"], 0) + 1
 
     _round_trips_out = _round_trips_with_net(round_trips, fills)
+    position_counts = position_count_series(positions_snapshots or [], nav_rows)
+    finite_exposure = [
+        float(r["exposure"]) for r in nav_rows
+        if r.get("exposure") is not None and np.isfinite(float(r["exposure"]))
+    ]
     report = {
         "run_id": run_id,
         "summary": summary,
@@ -379,6 +405,9 @@ def build_report(
         "heat_series": [{"date": r["date"], "heat": r.get("heat")} for r in nav_rows],
         "exposure_series": [{"date": r["date"], "exposure": r.get("exposure")} for r in nav_rows],
         "slot_utilization": _slot_utilization(positions_snapshots or [], slot_limit, nav_rows),
+        "position_count_series": position_counts,
+        "actual_positions": position_count_stats(position_counts),
+        "average_exposure": float(np.mean(finite_exposure)) if finite_exposure else None,
         "concentration_series": _concentration_series(
             db if market_db is None else market_db, positions_snapshots or []
         ),

@@ -172,6 +172,8 @@ def _spec_errors(spec: dict, ctx: dict) -> list[str]:
     window_mode = str(spec.get("window_mode") or "static_holdout")
     if window_mode not in ("static_holdout", "walk_forward"):
         errors.append(f"unknown window_mode: {window_mode}")
+    if float(spec.get("initial_capital", 1_000_000)) != 1_000_000:
+        errors.append("spec.initial_capital must be 1000000 for comparable performance grading")
     return errors
 
 
@@ -498,6 +500,7 @@ def run_portfolio_backtest(db, experiment: dict, ctx: dict) -> dict:
                 "fold": k, "window": [f_start, f_end],
                 "delta_sharpe": _fold_sharpe,
                 "delta_annual_return": _fold_annual,
+                **_fold_performance(db, exp_r, m_e, base_r, m_b),
             })
             stitched_exp_navs.append(exp_r["daily_nav"])
             stitched_base_navs.append(base_r["daily_nav"])
@@ -621,6 +624,9 @@ def _assemble_result(db, experiment, spec, base_ref, resolved_yaml, is_creation,
                      *, run_params, registry, config, market_db=None, extra_warnings=()) -> dict:
     """证据组装 + 判定器全家桶（主路径与 walk_forward 拼接路径共用）。"""
     from portfolio import service as portfolio_service
+    from research.performance import (
+        performance_grade, position_count_series, position_count_stats,
+    )
 
     base_summary = base_summary or {}
     # 成本明细（换手与费用：判定建议的"换手增幅成本可解释"输入）
@@ -634,6 +640,18 @@ def _assemble_result(db, experiment, spec, base_ref, resolved_yaml, is_creation,
     if exp_result.get("run_id"):
         exp_fills = portfolio_service.load_fills(db, exp_result["run_id"])
         fee_total = sum(float(f["fee_total"]) for f in exp_fills)
+    exp_positions = (
+        portfolio_service.load_positions(db, exp_result["run_id"])
+        if exp_result.get("run_id") else None
+    )
+    exp_position_counts = (
+        position_count_series(exp_positions, exp_result["daily_nav"])
+        if exp_positions is not None else None
+    )
+    absolute_grade = (
+        "not_applicable" if window_mode == "walk_forward"
+        else performance_grade(exp_summary, exp_position_counts, "portfolio_backtest@1")
+    )
 
     # ---- 判定器全家桶（§6.5.1/§6.6.5；golden 对拍见 tests/unit/test_research_stats.py）
     from portfolio.reports import daily_returns as _daily_returns
@@ -691,11 +709,12 @@ def _assemble_result(db, experiment, spec, base_ref, resolved_yaml, is_creation,
     sortino_base = (
         float(np.mean(base_rets) / base_downside_std) if base_downside_std > 0 else 0.0
     )
+    rules = load_rules(db)
     stats = {
         "paired": paired,
         # 该实验落定时 DSR（尝试次数校正）门是否具备约束力——阈值 0 时恒真，
         # 记录在案以免把"无折扣"误读成"已做多重检验校正"（R18B-P2-1）
-        "dsr_gate_binding": dsr_gate_binding(),
+        "dsr_gate_binding": dsr_gate_binding(rules),
         "psr": _psr(sr_hat, sr_base, len(exp_rets), skew, kurt),
         "psr_sortino": _psr(sortino_hat, sortino_base, len(exp_rets), skew, kurt),
         "dsr": _dsr(sr_hat, len(exp_rets), skew, kurt, max(attempt_index, 1)),
@@ -884,6 +903,11 @@ def _assemble_result(db, experiment, spec, base_ref, resolved_yaml, is_creation,
         warnings.append("bootstrap_band_crosses_zero(Sharpe 置信带跨零)")
 
     evidence = {
+        "performance_grade": absolute_grade,
+        "performance_grade_scope": "folds_only" if window_mode == "walk_forward" else "single_run",
+        "position_count_series": exp_position_counts,
+        "actual_positions": position_count_stats(exp_position_counts or []),
+        "average_exposure": _average_exposure(exp_result["daily_nav"]),
         "deltas_vs_base": deltas,
         "experiment_summary": {k: exp_summary[k] for k in _DELTA_METRICS if k in exp_summary},
         "base_summary": {k: base_summary[k] for k in _DELTA_METRICS if k in base_summary} if base_summary else None,
@@ -901,13 +925,14 @@ def _assemble_result(db, experiment, spec, base_ref, resolved_yaml, is_creation,
         "degenerate_legs": _degenerate_legs,  # 机器可读（课题 FDR 据此跳过）
         "is_compound": bool(spec.get("is_compound")),
         "plateau": plateau,
+        "plateau_status": plateau_status(plateau, is_creation=is_creation),
         "pbo": pbo_info,
         "window_mode": window_mode,
     }
     if window_mode == "walk_forward":
         evidence["walk_forward"] = wf_info
 
-    suggested = suggest_backtest_verdict(evidence, rules=load_rules(db))
+    suggested = suggest_backtest_verdict(evidence, rules=rules)
 
     # 完整实验报告（§6.5.0 一个都不许摘要化；评审 DS-P1-1 死代码已接线）：
     # 全指标表 + regime 逐段 + 高原各点 + 交易/未成交/**风控拦截统计**（P2-4：
@@ -998,6 +1023,36 @@ def plateau_warnings(plateau: dict | None, *, is_creation: bool) -> list[str]:
             )
         ]
     return []
+
+
+def plateau_status(plateau: dict | None, *, is_creation: bool) -> str:
+    if is_creation:
+        return "not_run_creation"
+    if plateau is None:
+        return "not_applicable"
+    return str(plateau.get("verdict") or "evidence_absent")
+
+
+def _average_exposure(nav_rows) -> float | None:
+    values = [float(r["exposure"]) for r in nav_rows or [] if r.get("exposure") is not None]
+    return float(np.mean(values)) if values else None
+
+
+def _fold_performance(db, exp_result, exp_summary, base_result, base_summary) -> dict:
+    from portfolio import service as portfolio_service
+    from research.performance import performance_grade, position_count_series
+
+    exp_counts = position_count_series(
+        portfolio_service.load_positions(db, exp_result["run_id"]), exp_result["daily_nav"]
+    )
+    base_counts = position_count_series(
+        portfolio_service.load_positions(db, base_result["run_id"]), base_result["daily_nav"]
+    )
+    return {
+        "performance_grade": performance_grade(exp_summary, exp_counts, "portfolio_backtest@1"),
+        "base_performance_grade": performance_grade(base_summary, base_counts, "portfolio_backtest@1"),
+        "position_count_series": exp_counts,
+    }
 
 
 def _plateau_items(diff: list[dict]) -> list[dict]:

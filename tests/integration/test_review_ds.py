@@ -281,7 +281,8 @@ def test_event_study_same_event_different_regime_not_duplicate(env):
     """DS-P1-5：同事件换 context_filter/horizons 是另一个实验（详设 §6.5.2 明文）。"""
     db, reg = env["db"], env["registry"]
     session, topic = env["session"], env["topic"]
-    spec = {"event": "ma_cross@1(n=20)", "horizons": [10, 20], "expect": "positive"}
+    spec = {"event": "ma_cross@1(n=20)", "horizons": [10, 20],
+            "primary_horizon": 10, "expect": "positive"}
     e1 = experiments.propose_experiment(
         db, session_id=session["session_id"], title="牛市跌破",
         topic_id=topic["id"], evaluation_module="event_study@1",
@@ -292,7 +293,7 @@ def test_event_study_same_event_different_regime_not_duplicate(env):
         db, session_id=session["session_id"], title="熊市跌破",
         topic_id=topic["id"], evaluation_module="event_study@1",
         spec={**spec, "context_filter": {"benchmark": "510300.SS", "rule": "close_below_ma200"},
-              "horizons": [5]},
+                  "horizons": [5], "primary_horizon": 5},
         hypothesis="同一事件换条件应是另一个实验（不被误杀）",
     )
     assert e2["status"] == "queued"  # 不误杀
@@ -450,7 +451,8 @@ def test_duplicate_two_tier_and_field_escape(env):
     session, topic = env["session"], env["topic"]
     from research.errors import IntakeRejected
 
-    base_spec = {"event": "ma_cross@1(n=20)", "horizons": [10, 20], "expect": "positive",
+    base_spec = {"event": "ma_cross@1(n=20)", "horizons": [10, 20],
+                 "primary_horizon": 10, "expect": "positive",
                  "window": ["2022-06-01", "2023-12-29"]}
     experiments.propose_experiment(
         db, session_id=session["session_id"], title="基准",
@@ -477,7 +479,7 @@ def test_duplicate_two_tier_and_field_escape(env):
     ok = experiments.propose_experiment(
         db, session_id=session["session_id"], title="换条件",
         topic_id=topic["id"], evaluation_module="event_study@1",
-        spec={**base_spec, "horizons": [5],
+        spec={**base_spec, "horizons": [5], "primary_horizon": 5,
               "context_filter": {"benchmark": "510300.SS", "rule": "close_below_ma200"}},
         hypothesis="换声明字段是另一个实验应放行", allow_duplicate=True,
     )

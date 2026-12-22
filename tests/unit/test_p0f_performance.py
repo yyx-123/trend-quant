@@ -126,3 +126,18 @@ def test_conclusion_reports_found_qualified_and_excellent(test_db):
     summary = build_conclusion_summary(test_db, "T900")
     assert summary["found_qualified"] is True
     assert summary["found_excellent"] is True
+
+    with test_db.connect() as conn:
+        conn.execute("INSERT INTO portfolio_strategies(id,name) VALUES ('LIB900','库内候选')")
+        conn.execute(
+            """INSERT INTO portfolio_strategy_versions
+               (id,strategy_id,version,config_yaml,config_hash,experiment_id)
+               VALUES ('LIB900@1','LIB900',1,'','HASH900','E9000')"""
+        )
+    from research.api import ResearchService
+
+    service = ResearchService(test_db, registry=None)
+    version = service.get_strategy_version("LIB900@1")
+    assert version["performance_grade"] == "excellent"
+    assert version["research_candidate"] is True
+    assert version["production_ready"] is False

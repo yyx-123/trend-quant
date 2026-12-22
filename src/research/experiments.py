@@ -24,8 +24,11 @@ from research.topics import require_open_topic
 MIN_HYPOTHESIS_LEN = 10
 
 
-def _normalize_spec_value(value):
-    """spec 值的规范化（重复检测签名用）：浮点 4 位、列表排序、dict 键序。"""
+_ORDERED_SPEC_LISTS = frozenset({"diff", "gates", "members", "window", "children"})
+
+
+def _normalize_spec_value(value, key: str | None = None):
+    """仅无序集合排序；diff/gates/members/window 等顺序是策略语义。"""
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
@@ -33,9 +36,14 @@ def _normalize_spec_value(value):
     if isinstance(value, str):
         return value.strip()
     if isinstance(value, dict):
-        return {str(k): _normalize_spec_value(v) for k, v in sorted(value.items())}
+        return {str(k): _normalize_spec_value(v, str(k)) for k, v in sorted(value.items())}
     if isinstance(value, (list, tuple)):
         normalized = [_normalize_spec_value(v) for v in value]
+        if key in _ORDERED_SPEC_LISTS:
+            return normalized
+        if key == "horizons":
+            unique = {repr(item): item for item in normalized}
+            normalized = list(unique.values())
         return sorted(normalized, key=lambda x: repr(x))
     return repr(value)
 
@@ -49,7 +57,7 @@ def _canonical_spec(spec: dict) -> tuple:
     """
     spec = spec or {}
     return tuple(sorted(
-        (str(k), repr(_normalize_spec_value(v))) for k, v in spec.items()
+        (str(k), repr(_normalize_spec_value(v, str(k)))) for k, v in spec.items()
     ))
 
 
@@ -124,7 +132,7 @@ def _expand_platform_defaults(spec: dict, evaluation_module: str = "") -> dict:
     # bucket_analysis 注入未声明字段会让其键集与省略形态不同 → 同 subject_key
     # 的第二个分桶实验被判 similar_to，整类实验被误杀；R4：backtest
     # 虽登记了该字段但 runner 不消费，同样不现算）。
-    if module_key == "event_study" and expanded.get("primary_horizon") is None:
+    if module_key in ("event_study", "bucket_analysis") and expanded.get("primary_horizon") is None:
         horizons = expanded.get("horizons")
         if isinstance(horizons, (list, tuple)) and horizons:
             try:
@@ -174,6 +182,7 @@ def _module_spec_defaults() -> dict[str, dict]:
             "expect": "positive",
             "horizons": [10, 20],
             "buckets": 5,
+            "primary_horizon": None,
         },
         "distribution": {
             "window": lambda: [DEFAULT_SAMPLE_START, DEFAULT_SAMPLE_END],
@@ -237,7 +246,7 @@ _DECLARED_SPEC_FIELDS = {
     },
     "bucket_analysis": {
         "signal_module", "feature", "buckets", "horizons", "universe",
-        "expect", "window",
+        "expect", "window", "primary_horizon",
     },
     "distribution": {"metric", "universe", "window", "criterion"},
     "head_to_head": {"base", "ref", "window", "initial_capital"},
@@ -279,7 +288,7 @@ def find_duplicates(
     # 缺省"必须与显式写缺省判定一致，否则缺省即逃逸通道
     spec = _expand_platform_defaults(spec or {}, evaluation_module)
     target_sig = _canonical_spec(spec)
-    target_norm = {k: _normalize_spec_value(v) for k, v in spec.items()}
+    target_norm = {k: _normalize_spec_value(v, str(k)) for k, v in spec.items()}
     # `conn` 传入时复用调用方的事务（R23B-F10：查重与 INSERT 必须看到同一快照，
     # 否则两个进程同时提同一 spec 会各自通过查重 → 双双落库，"完全重复硬拒"
     # 在并发下失效）
@@ -308,7 +317,7 @@ def find_duplicates(
         if _canonical_spec(existing) == target_sig:
             exact.append(row["id"])
         elif _spec_similar(
-            target_norm, {k: _normalize_spec_value(v) for k, v in existing.items()},
+            target_norm, {k: _normalize_spec_value(v, str(k)) for k, v in existing.items()},
             evaluation_module=evaluation_module,
         ):
             similar.append(row["id"])

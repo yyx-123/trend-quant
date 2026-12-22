@@ -143,6 +143,10 @@ def _spec_errors(spec: dict, ctx: dict) -> list[str]:
     buckets = int(spec.get("buckets", 5) or 5)
     if buckets < 2 or buckets > 10:
         errors.append("spec.buckets must be 2..10")
+    try:
+        resolve_primary_horizon(spec)
+    except ValueError as exc:
+        errors.append(str(exc))
     if spec.get("expect", "positive") not in ("positive", "negative"):
         errors.append("spec.expect must be positive|negative")
     # universe 非法值入口拦截：runner 里 resolve_universe_symbols
@@ -178,7 +182,7 @@ def run_bucket_analysis(db, experiment: dict, ctx: dict) -> dict:
     feature = str(spec.get("feature"))
     n_buckets = int(spec.get("buckets", 5))
     horizons = [int(h) for h in spec.get("horizons", [10, 20])]
-    primary_h = horizons[0]
+    primary_h = resolve_primary_horizon(spec)
     expect = str(spec.get("expect", "positive"))
 
     windows = holdout.get_windows(db)
@@ -257,6 +261,7 @@ def run_bucket_analysis(db, experiment: dict, ctx: dict) -> dict:
 
     # 分桶：按特征分位数等频分 M 组
     evidence: dict[str, Any] = {"feature": feature, "buckets": n_buckets,
+                                 "performance_grade": "not_applicable",
                                  "p_value": None}
     warnings: list[str] = list(_regime_warnings)
     if len(events) < n_buckets * 10:
@@ -424,3 +429,9 @@ def build_module() -> EvaluationModule:
 
 
 register_evaluation(build_module())
+
+
+def resolve_primary_horizon(spec: dict) -> int:
+    from research.evaluations.event import resolve_primary_horizon as resolve
+
+    return resolve({**spec, "horizons": spec.get("horizons") or [10, 20]})

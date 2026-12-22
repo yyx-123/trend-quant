@@ -193,9 +193,14 @@ def test_event_spec_window_null_and_primary_horizon():
     ctx = {"db": None, "registry": None}
     # window: null 不得在 runner 才炸（TypeError→failed）；intake 即拒
     errs = _spec_errors(
-        {"event": "ma_cross@1", "horizons": [5, 10], "window": None}, ctx
+        {"event": "ma_cross@1", "horizons": [5, 10], "primary_horizon": 5,
+         "window": None}, ctx
     )
     assert errs == []  # window null = 用缺省窗口，合法（与其它模块同语义）
+    missing = _spec_errors(
+        {"event": "ma_cross@1", "horizons": [5, 10]}, ctx
+    )
+    assert any("primary_horizon" in e for e in missing)
     errs2 = _spec_errors(
         {"event": "ma_cross@1", "horizons": [5, 10], "primary_horizon": 20}, ctx
     )
@@ -259,7 +264,8 @@ def test_conclude_direction_rate_ignores_zero_effect(test_db, human_session, top
         title="零效应方向钉子",
         topic_id=topic["id"],
         evaluation_module="bucket_analysis@1",
-        spec={"signal_module": "ma_cross@1", "feature": "er_10", "expect": "negative"},
+            spec={"signal_module": "ma_cross@1", "feature": "er_10", "expect": "negative",
+                  "primary_horizon": 10},
         hypothesis="假设文本足够长以过骨架校验",
     )
     lifecycle.transition(test_db, exp["id"], "running")

@@ -73,6 +73,7 @@ def test_event_study_end_to_end(market, session_topic, registry):
             "event": "ma_cross@1(n=20)",
             "universe": [f"TES{i:03d}.SS" for i in range(40)],
             "horizons": [5, 10, 20],
+            "primary_horizon": 10,
             "expect": "positive",
         },
         hypothesis="MA20 金叉后 10 日前瞻收益显著高于无条件分布",
@@ -86,6 +87,8 @@ def test_event_study_end_to_end(market, session_topic, registry):
     # → rejected（mean-reversion 噪声中的金叉没有正向 edge）
     assert v["suggested_verdict"] == "rejected"
     ev = v["evidence"]
+    assert ev["primary_horizon"] == 10
+    assert ev["performance_grade"] == "not_applicable"
     assert set(ev["per_horizon"]) == {"5", "10", "20"}
     # 去重+事件日起算后的新锚（K3-P2-2 修复生效：候选期重复报到不再膨胀事件数）
     assert ev["per_horizon"]["10"]["n_events"] == 798
