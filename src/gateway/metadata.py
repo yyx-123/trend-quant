@@ -59,6 +59,14 @@ class MetadataService:
             out.append(symbol)
         return sorted(out)
 
+    def candidate_symbols(self, asset_type: str | None = None) -> list[str]:
+        """历史预载候选：包含当前 disabled 与退市身份，日内资格另行判定。"""
+        return sorted([
+            symbol for symbol, row in self._db.get_instrument_metadata_map().items()
+            if not asset_type or asset_type == "all"
+            or str(row.get("asset_type") or "").lower() == asset_type.lower()
+        ])
+
     def industry(self, symbols: list[str]) -> dict[str, dict]:
         """申万行业分类透出（stock_industry 表）。"""
         return {r["symbol"]: r for r in self._db.list_stock_industry(symbols)}

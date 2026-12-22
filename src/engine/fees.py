@@ -46,6 +46,7 @@ def sell_proceeds(
     profile: MarketProfile,
     asset_type: str,
     apply_slippage: bool = True,
+    trade_date=None,
 ) -> dict:
     """卖出成交明细。fill_price = 基准价 × (1 − 滑点)；印花税卖出收。
 
@@ -56,7 +57,7 @@ def sell_proceeds(
     fill_price = reference_price * (1.0 - slip)
     gross = quantity * fill_price
     comm = commission(gross, profile)
-    stamp = gross * profile.stamp_tax_rate(asset_type)
+    stamp = gross * profile.stamp_tax_rate(asset_type, trade_date)
     return {
         "fill_price": fill_price,
         "gross": gross,

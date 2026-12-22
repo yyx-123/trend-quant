@@ -8,6 +8,9 @@ account）只从 profile 读参数。首版只实现 `cn_stock`（沪深股票/E
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
+
+FEE_PROFILE_VERSION = "cn_stock.trade_date.v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,12 +24,13 @@ class MarketProfile:
     t_plus: int                     # 结算约定（1 = T+1 可卖）
     cash_interest_rate: float       # 空仓资金年化利率（写死常量，不做动态货基利率）
 
-    def stamp_tax_rate(self, asset_type: str) -> float:
-        return (
-            self.stamp_tax_sell_etf
-            if str(asset_type or "").lower() == "etf"
-            else self.stamp_tax_sell_stock
-        )
+    def stamp_tax_rate(self, asset_type: str, trade_date: date | None = None) -> float:
+        if str(asset_type or "").lower() == "etf":
+            return self.stamp_tax_sell_etf
+        # 2023-08-28 起证券交易印花税减半征收；无日期旧调用保持 profile 原值。
+        if trade_date is not None and trade_date < date(2023, 8, 28):
+            return 0.001
+        return self.stamp_tax_sell_stock
 
 
 # cn_stock：沪深股票/ETF 现行规则（详设 §2.4 费用规则沿用现有模型）。

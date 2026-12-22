@@ -16,6 +16,8 @@ import numpy as np
 
 from portfolio.registry import REGISTRY, ModuleRegistry, ModuleSpec, validate_params
 
+UNIVERSE_PROJECTION_VERSION = "pit_lifecycle_st.v1"
+
 
 @dataclass(frozen=True, slots=True)
 class UniverseMember:
@@ -42,10 +44,19 @@ class StaticListUniverse:
 
     def __init__(self, params: dict) -> None:
         self.symbols = [str(s).strip().upper() for s in params.get("symbols", [])]
+        self.coverage_report: list[dict] = []
 
     def members(self, ctx) -> list[UniverseMember]:
         meta = ctx.gateway.metadata.instruments(self.symbols)
-        return [_member_from_meta(s, meta.get(s)) for s in self.symbols]
+        self.coverage_report = []
+        out = []
+        for symbol in self.symbols:
+            status = _lifecycle_status(ctx, symbol)
+            if status in ("not_listed", "delisted"):
+                self.coverage_report.append({"symbol": symbol, "date": str(ctx.date), "reason": status})
+                continue
+            out.append(_member_from_meta(symbol, meta.get(symbol)))
+        return out
 
 
 class CategoryFilterUniverse:
@@ -56,19 +67,27 @@ class CategoryFilterUniverse:
         self.asset_type = str(params.get("asset_type") or "all")
         self.exclude_st = bool(params.get("exclude_st", False))
         self.enabled_only = bool(params.get("enabled_only", True))
-        self._meta_cache: dict | None = None
+        self._meta_cache: dict[str, dict] = {}
+        self.coverage_report: list[dict] = []
 
     def _meta(self, ctx) -> dict:
         # run 期数据冻结（决策 A3）：元数据在一次运行内不变，实例级缓存
-        if self._meta_cache is None:
-            self._meta_cache = ctx.gateway.metadata.instruments()
-        return self._meta_cache
+        key = str(getattr(ctx, "as_of", ctx.date))
+        if key not in self._meta_cache:
+            self._meta_cache[key] = ctx.gateway.metadata.instruments()
+        return self._meta_cache[key]
 
     def members(self, ctx) -> list[UniverseMember]:
         meta = self._meta(ctx)
         out = []
+        self.coverage_report = []
         for symbol, row in meta.items():
-            if self.enabled_only and not row.get("enabled", 1):
+            lifecycle = _lifecycle_status(ctx, symbol)
+            if lifecycle in ("not_listed", "delisted"):
+                self.coverage_report.append({"symbol": symbol, "date": str(ctx.date), "reason": lifecycle})
+                continue
+            historical_delisted = str(row.get("list_status") or "").upper() == "D" and lifecycle == "listed"
+            if self.enabled_only and not row.get("enabled", 1) and not historical_delisted:
                 continue
             if self.asset_type != "all" and str(row.get("asset_type") or "").lower() != self.asset_type:
                 continue
@@ -79,10 +98,14 @@ class CategoryFilterUniverse:
                     break
             if not ok:
                 continue
-            # exclude_st：阶段 7 前无 ST 状态历史——名字含 "ST" 的当日过滤
-            # （仅当前状态有效，历史回测无法剔除"当年是 ST"）。
-            if self.exclude_st and "ST" in str(row.get("name") or "").upper():
-                continue
+            if self.exclude_st:
+                st_status = ctx.gateway.get_st_status(symbol, ctx.date)
+                if st_status != "non_st":
+                    self.coverage_report.append({
+                        "symbol": symbol, "date": str(ctx.date),
+                        "reason": "ST" if st_status == "st" else "ST_unknown",
+                    })
+                    continue
             out.append(_member_from_meta(symbol, row))
         return out
 
@@ -104,19 +127,37 @@ class LiquidityFilterUniverse:
         self.top_n = params.get("top_n")
         self.asset_type = str(params.get("asset_type") or "all")
         self.enabled_only = bool(params.get("enabled_only", True))
-        self._meta_cache: dict | None = None
+        self._meta_cache: dict[str, dict] = {}
+        self.coverage_report: list[dict] = []
 
     def members(self, ctx) -> list[UniverseMember]:
-        if self._meta_cache is None:
-            self._meta_cache = ctx.gateway.metadata.instruments()
-        meta = self._meta_cache
+        key = str(getattr(ctx, "as_of", ctx.date))
+        if key not in self._meta_cache:
+            self._meta_cache[key] = ctx.gateway.metadata.instruments()
+        meta = self._meta_cache[key]
+        self.coverage_report = []
         amount = ctx.panel.matrix("amount")  # (t+1, N)
         panel_symbols = ctx.panel.symbols
         scores: dict[str, float] = {}
         if amount.shape[0] > 0:
             tail = amount[-20:, :]
-            with np.errstate(all="ignore"):
-                mean20 = np.nanmean(tail, axis=0)
+            for j, symbol in enumerate(panel_symbols):
+                valid_count = int(np.isfinite(tail[:, j]).sum())
+                if valid_count == 0:
+                    self.coverage_report.append({
+                        "symbol": symbol, "date": str(ctx.date), "reason": "active_but_no_bar",
+                    })
+                elif valid_count < 20:
+                    self.coverage_report.append({
+                        "symbol": symbol, "date": str(ctx.date), "reason": "insufficient_history",
+                    })
+            mean20 = np.full(tail.shape[1], np.nan)
+            has_observation = np.isfinite(tail).any(axis=0)
+            if has_observation.any():
+                with np.errstate(all="ignore"):
+                    mean20[has_observation] = np.nanmean(
+                        tail[:, has_observation], axis=0
+                    )
             for j, symbol in enumerate(panel_symbols):
                 v = mean20[j]
                 if np.isfinite(v):
@@ -126,17 +167,30 @@ class LiquidityFilterUniverse:
             row = meta.get(symbol)
             if row is None:
                 continue
-            if self.enabled_only and not row.get("enabled", 1):
+            lifecycle = _lifecycle_status(ctx, symbol)
+            if lifecycle in ("not_listed", "delisted"):
+                self.coverage_report.append({"symbol": symbol, "date": str(ctx.date), "reason": lifecycle})
+                continue
+            historical_delisted = str(row.get("list_status") or "").upper() == "D" and lifecycle == "listed"
+            if self.enabled_only and not row.get("enabled", 1) and not historical_delisted:
                 continue
             if self.asset_type != "all" and str(row.get("asset_type") or "").lower() != self.asset_type:
                 continue
             if score < self.min_amount20:
+                self.coverage_report.append({"symbol": symbol, "date": str(ctx.date), "reason": "low_liquidity"})
                 continue
             out.append((symbol, score))
         out.sort(key=lambda x: -x[1])
         if self.top_n:
             out = out[: int(self.top_n)]
         return [_member_from_meta(s, meta.get(s)) for s, _ in out]
+
+
+def _lifecycle_status(ctx, symbol: str) -> str:
+    getter = getattr(ctx.gateway, "get_lifecycle_status", None)
+    if not callable(getter):
+        return "unknown"
+    return str(getter(symbol, ctx.date))
 
 
 class CompositeUniverse:

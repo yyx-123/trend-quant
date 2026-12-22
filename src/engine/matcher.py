@@ -174,6 +174,7 @@ def match_tail_sell(
         reference_price=bar_close, slippage_base=slippage_base,
         slippage_tail=slippage_tail, quantity=qty,
         profile=profile, asset_type=asset_type, apply_slippage=True,
+        trade_date=day,
     )
     cash_after = account.cash + proceeds["net_proceeds"]
     fill = Fill(
@@ -233,6 +234,7 @@ def match_intraday_stop(
         reference_price=reference, slippage_base=0.0, slippage_tail=0.0,
         quantity=qty, profile=profile, asset_type=asset_type,
         apply_slippage=False,  # 条件单触发价即成交假设（§4.2 成交可行性确认）
+        trade_date=day,
     )
     cash_after = account.cash + proceeds["net_proceeds"]
     fill = Fill(

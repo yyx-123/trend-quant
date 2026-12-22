@@ -91,6 +91,10 @@ def test_run_persists_full_lineage(market, registry):
     assert run["data_version"] > 0
     assert run["engine_version"] == "1.0.0"
     assert "macd_cross@1" in run["resolved_config_yaml"]  # 完整配置随 run 落库
+    params = json.loads(run["run_params_json"])
+    assert params["fee_profile_version"] == "cn_stock.trade_date.v1"
+    assert params["universe_projection_version"] == "pit_lifecycle_st.v1"
+    assert params["universe_data_version"] == run["data_version"]
     nav = EngineStore.load_nav(market, result["run_id"])
     assert len(nav) == len(result["daily_nav"])
     fills = EngineStore.load_fills(market, result["run_id"])
@@ -135,6 +139,15 @@ def _golden_digest(db, result) -> str:
                 }
                 for row in rows
             ]
+
+    for row in payload["tables"].get("engine_runs", []):
+        params = json.loads(row.get("run_params_json") or "{}")
+        for key in (
+            "settlement_policy", "fee_profile_version",
+            "universe_projection_version", "universe_data_version",
+        ):
+            params.pop(key, None)
+        row["run_params_json"] = json.dumps(params, sort_keys=True)
 
     def _default(value):
         if isinstance(value, (date, datetime)):

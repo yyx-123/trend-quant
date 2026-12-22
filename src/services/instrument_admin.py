@@ -150,6 +150,9 @@ def _build_new_instrument_record(item: dict) -> dict:
         "priority_l3": p3,
         "sort_order": _next_sort_order(),
         "source": "manual_add",
+        "start_date": item.get("start_date"),
+        "delist_date": item.get("delist_date"),
+        "known_at": item.get("known_at"),
     }
 
 
@@ -177,6 +180,9 @@ def _append_instrument_config(record: dict) -> int:
         "priority_l3": record.get("priority_l3"),
         "sort_order": record.get("sort_order"),
         "source": str(record.get("source") or ""),
+        "start_date": record.get("start_date"),
+        "delist_date": record.get("delist_date"),
+        "known_at": record.get("known_at"),
     }
     return db.save_instrument_metadata([config_record])
 
@@ -225,5 +231,4 @@ def add_constituent_stock(
         "category": f"{resolved['category_l2']}-{resolved['category_l3']}",
         "hit": bool(resolved["hit"]),
     }
-
 

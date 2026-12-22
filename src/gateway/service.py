@@ -94,6 +94,7 @@ class Gateway:
         frame = compute_tradability(
             self._db, symbols=symbols, dates=clipped,
             live_bars=live_bars, live_bar_day=as_of_day,
+            as_of=as_of,
         )
         self.audit.record(
             caller_layer=caller_layer,
@@ -183,8 +184,64 @@ class Gateway:
             self, as_of=as_of, caller_layer=caller_layer, run_id=run_id
         )
 
+    def get_lifecycle_status(self, symbol: str, trade_date, as_of) -> str:
+        day = pd.Timestamp(trade_date).date()
+        as_of_day = as_of.date() if isinstance(as_of, datetime) else pd.Timestamp(as_of).date()
+        if day > as_of_day:
+            return "unknown"
+        row = self._db.get_instrument_metadata(str(symbol).upper()) or {}
+        known_at = row.get("known_at")
+        if known_at and str(known_at) > str(as_of):
+            return "unknown"
+        start = row.get("start_date")
+        delist = row.get("delist_date")
+        if start and day < pd.Timestamp(start).date():
+            return "not_listed"
+        if delist and day > pd.Timestamp(delist).date():
+            return "delisted"
+        if not start:
+            return "unknown"
+        return "listed"
+
     def flush_audit(self) -> int:
         return self.audit.flush()
+
+
+class BoundMetadataService:
+    """元数据 as-of 投影；known_at 晚于决策时刻的分类不可见。"""
+
+    def __init__(self, service: MetadataService, as_of) -> None:
+        self._service = service
+        self._as_of = as_of
+
+    def instruments(self, symbols=None):
+        rows = self._service.instruments(symbols)
+        return {
+            symbol: row for symbol, row in rows.items()
+            if not row.get("known_at") or str(row["known_at"]) <= str(self._as_of)
+        }
+
+    def enabled_symbols(self, asset_type=None):
+        return sorted([
+            symbol for symbol, row in self.instruments().items()
+            if row.get("enabled", 1)
+            and (not asset_type or asset_type == "all"
+                 or str(row.get("asset_type") or "").lower() == str(asset_type).lower())
+        ])
+
+    def candidate_symbols(self, asset_type=None):
+        return sorted([
+            symbol for symbol, row in self.instruments().items()
+            if not asset_type or asset_type == "all"
+            or str(row.get("asset_type") or "").lower() == str(asset_type).lower()
+        ])
+
+    def industry(self, symbols):
+        return self._service.industry(symbols)
+
+    def trading_days(self, start, end):
+        as_of_day = self._as_of.date() if isinstance(self._as_of, datetime) else self._as_of
+        return self._service.trading_days(start, min(pd.Timestamp(end).date(), as_of_day))
 
 
 class BoundGateway:
@@ -215,8 +272,14 @@ class BoundGateway:
         return self._data_version
 
     @property
-    def metadata(self) -> MetadataService:
-        return self.__gateway.metadata
+    def metadata(self) -> BoundMetadataService:
+        return BoundMetadataService(self.__gateway.metadata, self._as_of)
+
+    def get_st_status(self, symbol: str, trade_date) -> str:
+        return self.__gateway._db.get_st_status(symbol, trade_date, self._as_of)
+
+    def get_lifecycle_status(self, symbol: str, trade_date) -> str:
+        return self.__gateway.get_lifecycle_status(symbol, trade_date, self._as_of)
 
     def _reject_violation(self, method: str, kwargs: dict) -> None:
         self.__gateway.audit.record(

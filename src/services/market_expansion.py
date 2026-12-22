@@ -181,6 +181,8 @@ def sync_market_universe(*, client=None, db=None, output_path: str | Path | None
                 "risk_budget_pct": old.get("risk_budget_pct"),
                 "asset_type": asset_type,
                 "start_date": ext.get("listing_date") or old.get("start_date"),
+                "delist_date": ext.get("delisting_date") or ext.get("delist_date") or old.get("delist_date"),
+                "known_at": ext.get("known_at") or old.get("known_at"),
                 "list_status": list_status,
             })
         written = db.save_instrument_metadata(records)
@@ -300,6 +302,8 @@ def activate_market_universe(
             eligible = False
             if status == "D":
                 eligible = bool(raw_end) and raw_end >= coverage_start.isoformat()
+                if raw_end and not old.get("delist_date"):
+                    old["delist_date"] = raw_end
             elif asset_type == "stock":
                 eligible = True
             elif asset_type == "etf":

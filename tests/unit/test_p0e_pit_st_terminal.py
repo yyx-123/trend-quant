@@ -41,7 +41,9 @@ def test_lifecycle_ipo_and_delisted_history(test_db):
     assert bound.get_lifecycle_status("IPO.SS", date(2017, 1, 1)) == "not_listed"
     assert bound.get_lifecycle_status("IPO.SS", date(2019, 1, 1)) == "listed"
     assert bound.get_lifecycle_status("DEL.SS", date(2019, 1, 1)) == "listed"
-    assert bound.get_lifecycle_status("DEL.SS", date(2021, 1, 1)) == "delisted"
+    assert _bound(test_db, date(2021, 1, 1)).get_lifecycle_status(
+        "DEL.SS", date(2021, 1, 1)
+    ) == "delisted"
 
     panel = Panel(
         dates=(date(2019, 1, 1),), symbols=("IPO.SS", "DEL.SS"),
@@ -55,7 +57,7 @@ def test_lifecycle_ipo_and_delisted_history(test_db):
     from portfolio.slots.universe import CategoryFilterUniverse
 
     members = CategoryFilterUniverse({"enabled_only": True}).members(ctx)
-    assert [m.symbol for m in members] == ["IPO.SS", "DEL.SS"]
+    assert sorted(m.symbol for m in members) == ["DEL.SS", "IPO.SS"]
 
 
 def test_st_coverage_as_of_and_future_tamper(test_db):
@@ -161,3 +163,63 @@ def test_st_coverage_table_in_core_and_snapshot_profiles(tmp_path):
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='stock_st_coverage'"
             ).fetchone()
         assert row is not None
+
+
+def test_st_status_drives_daily_price_limit(test_db):
+    import pandas as pd
+    from gateway.tradability import compute_tradability
+
+    day = date(2021, 5, 10)
+    previous = date(2021, 5, 7)
+    for symbol, is_st in (("AAA.SS", True), ("BBB.SS", False)):
+        _save_meta(test_db, symbol, start_date="2010-01-01")
+        test_db.save_stock_st_coverage({
+            "symbol": symbol, "coverage_start": "2021-01-01", "coverage_end": "2021-12-31",
+            "known_at": "2021-01-01", "source": "test", "data_version": 1,
+        })
+        if is_st:
+            test_db.save_stock_st_days([{
+                "symbol": symbol, "trade_date": day.isoformat(),
+                "known_at": "2021-05-10 15:00:00", "source": "test", "data_version": 1,
+            }])
+    raw = {
+        symbol: pd.Series([10.0, 10.5], index=[previous, day])
+        for symbol in ("AAA.SS", "BBB.SS")
+    }
+    frame = compute_tradability(
+        test_db, symbols=["AAA.SS", "BBB.SS"], dates=[day], raw_closes=raw,
+        ex_factors={"AAA.SS": [], "BBB.SS": []},
+        listing_dates={"AAA.SS": "2010-01-01", "BBB.SS": "2010-01-01"},
+        asset_info={"AAA.SS": {"asset_type": "stock"}, "BBB.SS": {"asset_type": "stock"}},
+        as_of=datetime.combine(day, time(15)),
+    )
+    rows = {r.symbol: r for r in frame.itertuples()}
+    assert rows["AAA.SS"].st_status == "st"
+    assert rows["AAA.SS"].is_limit_up is True
+    assert rows["BBB.SS"].st_status == "non_st"
+    assert rows["BBB.SS"].is_limit_up is False
+
+
+def test_liquidity_coverage_distinguishes_missing_history_and_low_liquidity():
+    from portfolio.slots.universe import LiquidityFilterUniverse
+
+    days = (date(2021, 1, 4), date(2021, 1, 5))
+    panel = Panel(
+        dates=days, symbols=("AAA.SS", "BBB.SS", "CCC.SS"),
+        data={
+            "close": np.ones((2, 3)),
+            "amount": np.array([[1e7, np.nan, 1e3], [1e7, np.nan, 1e3]]),
+        },
+        provisional=np.zeros((2, 3), dtype=bool),
+    )
+    metadata = SimpleNamespace(instruments=lambda: {
+        s: {"enabled": 1, "asset_type": "stock"} for s in panel.symbols
+    })
+    ctx = SimpleNamespace(
+        gateway=SimpleNamespace(metadata=metadata), panel=PanelView(panel, 1),
+        date=days[-1], as_of=datetime.combine(days[-1], time(15)),
+    )
+    module = LiquidityFilterUniverse({"min_amount20": 1e8})
+    module.members(ctx)
+    reasons = {r["reason"] for r in module.coverage_report}
+    assert {"active_but_no_bar", "insufficient_history", "low_liquidity"} <= reasons

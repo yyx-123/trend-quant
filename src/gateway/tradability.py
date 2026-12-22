@@ -130,6 +130,7 @@ def compute_tradability(
     asset_info: dict[str, dict] | None = None,
     live_bars: dict[str, float] | None = None,
     live_bar_day: date | None = None,
+    as_of=None,
 ) -> pd.DataFrame:
     """逐 (date, symbol) 推导可交易性。返回 DataFrame：
 
@@ -224,6 +225,10 @@ def compute_tradability(
     )
     is_trading_arr = np.array([trading_day_cache[d] for d in dates])
     day_ordinals = np.array([d.toordinal() for d in dates], dtype=np.int64)
+    st_status_map = (
+        db.get_st_status_map(symbols, dates, as_of)
+        if db is not None and as_of is not None else {}
+    )
 
     def _round_tick_vec(x: np.ndarray, tick: float) -> np.ndarray:
         # 按最小变动单位四舍五入（ROUND_HALF_UP 语义；eps 抵消二进制浮点误差）
@@ -398,6 +403,12 @@ def compute_tradability(
         for i, day in enumerate(dates):
             if not is_trading_arr[i]:
                 continue
+            st_status = st_status_map.get((symbol, day.isoformat()), "unknown")
+            if st_status == "st" and asset_type != "etf" and np.isfinite(base[i]) and not no_limit[i]:
+                limit_up[i] = _round_tick_vec(np.asarray(base[i] * 1.05), tick)
+                limit_down[i] = _round_tick_vec(np.asarray(base[i] * 0.95), tick)
+                is_limit_up[i] = bool(close_ok[i] and close_rounded[i] >= limit_up[i])
+                is_limit_down[i] = bool(close_ok[i] and close_rounded[i] <= limit_down[i])
             rows.append(
                 {
                     "date": day,
@@ -409,7 +420,7 @@ def compute_tradability(
                     "is_limit_down": bool(is_limit_down[i]),
                     # 上市日未知时"新股无涨跌幅限制"这条不生效——如实标注
                     "listing_known": bool(listing_known),
-                    "st_status": "unknown",  # 阶段 7 前无 ST 状态历史
+                    "st_status": st_status,
                     "no_limit": bool(no_limit[i]),
                 }
             )

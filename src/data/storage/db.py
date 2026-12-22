@@ -991,6 +991,8 @@ class Database:
                     asset_type TEXT,
                     list_status TEXT NOT NULL DEFAULT 'L',
                     start_date TEXT,
+                    delist_date TEXT,
+                    known_at TEXT,
                     updated_at TEXT DEFAULT (datetime('now','localtime'))
                 );
                 CREATE INDEX IF NOT EXISTS idx_instrument_metadata_category
@@ -1003,7 +1005,21 @@ class Database:
                 CREATE TABLE IF NOT EXISTS stock_st_daily (
                     symbol TEXT NOT NULL,
                     trade_date TEXT NOT NULL,
+                    known_at TEXT,
+                    source TEXT,
+                    data_version INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (symbol, trade_date)
+                );
+
+                CREATE TABLE IF NOT EXISTS stock_st_coverage (
+                    symbol TEXT NOT NULL,
+                    coverage_start TEXT NOT NULL,
+                    coverage_end TEXT NOT NULL,
+                    known_at TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    data_version INTEGER NOT NULL DEFAULT 0,
+                    projection_version INTEGER NOT NULL DEFAULT 1,
+                    PRIMARY KEY (symbol, coverage_start, coverage_end, known_at)
                 );
 
                 CREATE TABLE IF NOT EXISTS instrument_categories (
@@ -1262,6 +1278,8 @@ class Database:
             "asset_type": "TEXT",
             "list_status": "TEXT NOT NULL DEFAULT 'L'",
             "start_date": "TEXT",
+            "delist_date": "TEXT",
+            "known_at": "TEXT",
         }
         # 指标/趋势缓存记录构建时的行情内容版本（见 data_versions），
         # 用于识别「日期没变但价格口径变了」的陈旧缓存。
@@ -1292,6 +1310,10 @@ class Database:
             "research_experiments": research_experiment_columns,
             "engine_orders": engine_reason_columns,
             "engine_fills": engine_reason_columns,
+            "stock_st_daily": {
+                "known_at": "TEXT", "source": "TEXT",
+                "data_version": "INTEGER NOT NULL DEFAULT 0",
+            },
         }
         if self._owned_tables is not None:
             targets = {
@@ -1586,6 +1608,8 @@ class Database:
                     str(item.get("asset_type") or "").strip() or None,
                     str(item.get("list_status") or "L").strip().upper(),
                     str(item.get("start_date") or "").strip() or None,
+                    str(item.get("delist_date") or "").strip() or None,
+                    str(item.get("known_at") or "").strip() or None,
                 )
             )
         if not records:
@@ -1596,8 +1620,9 @@ class Database:
                 """INSERT INTO instrument_metadata
                    (symbol, name, category_l1, category_l2, category_l3, factor_tags,
                     region_tag, priority_l1, priority_l2, priority_l3, sort_order, source,
-                    enabled, stop_atr_mul, risk_budget_pct, asset_type, list_status, start_date, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    enabled, stop_atr_mul, risk_budget_pct, asset_type, list_status, start_date,
+                    delist_date, known_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                     datetime('now','localtime'))
                    ON CONFLICT(symbol) DO UPDATE SET
                      name=excluded.name,
@@ -1617,10 +1642,110 @@ class Database:
                      asset_type=COALESCE(excluded.asset_type, instrument_metadata.asset_type),
                      list_status=COALESCE(excluded.list_status, instrument_metadata.list_status),
                      start_date=COALESCE(excluded.start_date, instrument_metadata.start_date),
+                     delist_date=COALESCE(excluded.delist_date, instrument_metadata.delist_date),
+                     known_at=COALESCE(excluded.known_at, instrument_metadata.known_at),
                      updated_at=datetime('now','localtime')""",
                 records,
             )
         return len(records)
+
+    def save_stock_st_coverage(self, item: dict) -> None:
+        required = ("symbol", "coverage_start", "coverage_end", "known_at", "source")
+        missing = [key for key in required if not str(item.get(key) or "").strip()]
+        if missing:
+            raise ValueError(f"ST coverage missing fields: {missing}")
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO stock_st_coverage
+                   (symbol, coverage_start, coverage_end, known_at, source,
+                    data_version, projection_version)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    str(item["symbol"]).upper(), str(item["coverage_start"])[:10],
+                    str(item["coverage_end"])[:10], str(item["known_at"]),
+                    str(item["source"]), int(item.get("data_version") or 0),
+                    int(item.get("projection_version") or 1),
+                ),
+            )
+
+    def save_stock_st_days(self, items: list[dict]) -> None:
+        with self._connect() as conn:
+            conn.executemany(
+                """INSERT OR IGNORE INTO stock_st_daily
+                   (symbol, trade_date, known_at, source, data_version)
+                   VALUES (?, ?, ?, ?, ?)""",
+                [
+                    (
+                        str(item["symbol"]).upper(), str(item["trade_date"])[:10],
+                        str(item.get("known_at") or "") or None,
+                        str(item.get("source") or "") or None,
+                        int(item.get("data_version") or 0),
+                    )
+                    for item in items
+                ],
+            )
+
+    def get_st_status(self, symbol: str, trade_date, as_of) -> str:
+        day = str(trade_date)[:10]
+        as_of_text = str(as_of)
+        if day > as_of_text[:10]:
+            return "unknown"
+        symbol = str(symbol).upper()
+        with self._connect() as conn:
+            coverage = conn.execute(
+                """SELECT 1 FROM stock_st_coverage
+                   WHERE symbol=? AND coverage_start<=? AND coverage_end>=?
+                     AND (known_at IS NULL OR known_at<=?)
+                   ORDER BY data_version DESC, known_at DESC LIMIT 1""",
+                (symbol, day, day, as_of_text),
+            ).fetchone()
+            if coverage is None:
+                return "unknown"
+            positive = conn.execute(
+                """SELECT 1 FROM stock_st_daily
+                   WHERE symbol=? AND trade_date=?
+                     AND (known_at IS NULL OR known_at<=?) LIMIT 1""",
+                (symbol, day, as_of_text),
+            ).fetchone()
+        return "st" if positive is not None else "non_st"
+
+    def get_st_status_map(self, symbols: list[str], dates: list, as_of) -> dict:
+        """批量 as-of ST 查询：一次连接预载覆盖和正例，供逐日交易规则使用。"""
+        symbols = sorted({str(s).upper() for s in symbols})
+        days = sorted({str(d)[:10] for d in dates})
+        if not symbols or not days:
+            return {}
+        placeholders = ",".join("?" for _ in symbols)
+        as_of_text = str(as_of)
+        with self._connect() as conn:
+            coverage_rows = conn.execute(
+                f"""SELECT symbol, coverage_start, coverage_end FROM stock_st_coverage
+                    WHERE symbol IN ({placeholders}) AND (known_at IS NULL OR known_at<=?)
+                    ORDER BY data_version, known_at""",
+                [*symbols, as_of_text],
+            ).fetchall()
+            positive_rows = conn.execute(
+                f"""SELECT symbol, trade_date FROM stock_st_daily
+                    WHERE symbol IN ({placeholders}) AND trade_date BETWEEN ? AND ?
+                      AND (known_at IS NULL OR known_at<=?)""",
+                [*symbols, days[0], days[-1], as_of_text],
+            ).fetchall()
+        coverage: dict[str, list[tuple[str, str]]] = {}
+        for row in coverage_rows:
+            coverage.setdefault(row["symbol"], []).append(
+                (row["coverage_start"], row["coverage_end"])
+            )
+        positives = {(row["symbol"], row["trade_date"]) for row in positive_rows}
+        out = {}
+        for symbol in symbols:
+            ranges = coverage.get(symbol, [])
+            for day in days:
+                if day > as_of_text[:10] or not any(start <= day <= end for start, end in ranges):
+                    status = "unknown"
+                else:
+                    status = "st" if (symbol, day) in positives else "non_st"
+                out[(symbol, day)] = status
+        return out
 
     def list_instrument_metadata(self) -> list[dict]:
         with self._connect() as conn:

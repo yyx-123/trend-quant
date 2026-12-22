@@ -46,6 +46,28 @@ class BacktestError(Exception):
     pass
 
 
+def apply_delisting_settlement(account, meta_map, day, *, settlement_policy):
+    """退市后不得永久 ffill；默认失败，显式 write_off 才保守核销。"""
+    terminal = []
+    for symbol in sorted(account.positions):
+        raw = (meta_map.get(symbol) or {}).get("delist_date")
+        if raw and day > pd.Timestamp(raw).date():
+            terminal.append(symbol)
+    if not terminal:
+        return None
+    if settlement_policy != "write_off":
+        raise BacktestError(
+            "terminal_unresolved: delisted positions remain after their final trading date "
+            f"({','.join(terminal)}); choose an explicit settlement_policy"
+        )
+    for symbol in terminal:
+        del account.positions[symbol]
+    return {
+        "status": "terminal_write_off", "date": day.isoformat(),
+        "symbols": terminal, "cash_proceeds": 0.0,
+    }
+
+
 def _holdout_start(db) -> str:
     """holdout 段起点（决策 C3 留痕判定用；配置缺省 2025-01-01）。
 
@@ -262,6 +284,7 @@ def run_backtest(
         data_version = gateway.data_version("qfq")
 
         modules = instantiate_modules(config, registry)
+        settlement_policy = str((run_params or {}).get("settlement_policy") or "terminal_unresolved")
 
         # 组合告警（DS-R2 P2）：heat_cap × 按设计无止损价的持仓风控模块——
         # heat_cap 将退化为"不卡控"，运行级警告随结果与 verdict 聚合。
@@ -308,6 +331,10 @@ def run_backtest(
                     "market_profile": market_profile,
                     "window_kind": window_kind,
                     "window": [start.isoformat(), end.isoformat()],
+                    "settlement_policy": settlement_policy,
+                    "fee_profile_version": "cn_stock.trade_date.v1",
+                    "universe_projection_version": "pit_lifecycle_st.v1",
+                    "universe_data_version": data_version,
                     "holdout_touched": str(end)[:10] >= _holdout_start(db),
                 },
                 data_version=data_version,
@@ -354,6 +381,7 @@ def run_backtest(
             # 输出位级一致。
             _unfilled_keys: set = set()
             gate_log: list[dict] = []
+            terminal_events: list[dict] = []
             pending_exits: dict[str, ExitOrderIntent] = {}
             last_exit_dates: dict[str, date] = {}
             ffilled_close = panel.data["close"].copy()  # 前向填充供停牌标的估值
@@ -373,6 +401,11 @@ def run_backtest(
                 bound = gateway.bind(as_of=day_as_of, caller_layer="portfolio", run_id=run_id)
                 panel_view = PanelView(panel, t_idx)
                 engine.begin_day(day=day)
+                terminal_event = apply_delisting_settlement(
+                    engine.account, meta_map, day, settlement_policy=settlement_policy,
+                )
+                if terminal_event:
+                    terminal_events.append(terminal_event)
                 close_today = {
                     s: float(ffilled_close[t_idx, j])
                     for j, s in enumerate(panel.symbols)
@@ -496,6 +529,8 @@ def run_backtest(
              "module_ref": i.module_ref, "decision_date": i.decision_date.isoformat()}
             for s, i in sorted(pending_exits.items())
         ]
+    if terminal_events:
+        result["terminal_events"] = terminal_events
     return result
 
 
@@ -538,6 +573,9 @@ def resolve_universe_symbols_for_window(metadata_svc, config: StrategyConfig, re
                 if str(s).strip()
             }
         asset_type = str(params.get("asset_type") or "all")
+        candidates = getattr(metadata_svc, "candidate_symbols", None)
+        if callable(candidates):
+            return set(candidates(asset_type=asset_type))
         return set(metadata_svc.enabled_symbols(asset_type=asset_type))
 
     return sorted(leaf_symbols(binding.module, binding.params))
