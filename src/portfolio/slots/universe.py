@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from portfolio.registry import REGISTRY, ModuleSpec
+from portfolio.registry import REGISTRY, ModuleRegistry, ModuleSpec, validate_params
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +139,69 @@ class LiquidityFilterUniverse:
         return [_member_from_meta(s, meta.get(s)) for s, _ in out]
 
 
+class CompositeUniverse:
+    """一层 universe 集合组合；成员只能是已注册的 universe 叶子。"""
+
+    def __init__(
+        self, params: dict, registry: ModuleRegistry = REGISTRY, *, mode: str
+    ) -> None:
+        if mode not in ("all_of", "any_of"):
+            raise ValueError(f"unsupported universe composition mode: {mode}")
+        self.mode = mode
+        self.registry = registry
+        self.provenance = str(params.get("provenance") or "")
+        self.reason = str(params.get("reason") or "")
+        raw_members = params.get("members") or []
+        if not raw_members:
+            raise ValueError("composite universe requires non-empty members")
+        self._subs: list[tuple[object, str]] = []
+        for item in raw_members:
+            ref = item.get("module") if isinstance(item, dict) else item
+            ref = str(ref or "").strip()
+            if ref.split("@", 1)[0] in ("any_of", "all_of"):
+                raise ValueError("composite universe cannot nest combinators")
+            spec = registry.require(ref, slot="universe")
+            if spec.slot != "universe":
+                raise ValueError(f"universe member {ref} belongs to {spec.slot}")
+            sub_params = (item.get("params") if isinstance(item, dict) else None) or {}
+            normalized, errors = validate_params(spec.params_schema, sub_params)
+            if errors:
+                raise ValueError(f"universe member {ref}: {'; '.join(errors)}")
+            instance = spec.factory(normalized)
+            instance._registered_key = spec.key
+            self._subs.append((instance, spec.key))
+
+    def members(self, ctx) -> list[UniverseMember]:
+        per_leaf: list[dict[str, UniverseMember]] = []
+        for sub, _ref in self._subs:
+            by_symbol: dict[str, UniverseMember] = {}
+            for member in sub.members(ctx):
+                by_symbol[str(member.symbol).strip().upper()] = member
+            per_leaf.append(by_symbol)
+        selected = set(per_leaf[0])
+        if self.mode == "all_of":
+            for members in per_leaf[1:]:
+                selected.intersection_update(members)
+        else:
+            for members in per_leaf[1:]:
+                selected.update(members)
+        symbols = sorted(selected)
+        metadata = ctx.gateway.metadata.instruments(symbols)
+        fallback = {
+            symbol: member
+            for members in per_leaf
+            for symbol, member in members.items()
+        }
+        out = []
+        for symbol in symbols:
+            meta = metadata.get(symbol)
+            if meta is None:
+                out.append(fallback[symbol])
+            else:
+                out.append(_member_from_meta(symbol, meta))
+        return out
+
+
 def register_universe_modules(registry=REGISTRY) -> None:
     registry.register(ModuleSpec(
         slot="universe", name="static_list", version=1, factory=StaticListUniverse,
@@ -165,3 +228,26 @@ def register_universe_modules(registry=REGISTRY) -> None:
         },
         description="近 20 日成交额 ≥ 阈值（可选 top_n）",
     ))
+    for _name in ("any_of", "all_of"):
+        registry.register(ModuleSpec(
+            slot="universe", name=_name, version=1,
+            factory=lambda p, _mode=_name: CompositeUniverse(p, registry, mode=_mode),
+            params_schema={"members": {"type": "list", "required": True}},
+            description="universe 叶子扁平组合（授权由 Research preflight 校验）",
+        ))
+        registry.register(ModuleSpec(
+            slot="universe", name=_name, version=2,
+            factory=lambda p, _mode=_name: CompositeUniverse(p, registry, mode=_mode),
+            params_schema={
+                "members": {"type": "list", "required": True},
+                "provenance": {
+                    "type": "string", "required": True,
+                    "choices": [
+                        "system_tradability", "user_explicit", "benchmark_definition",
+                        "protocol_frozen", "research_hypothesis", "legacy_replay",
+                    ],
+                },
+                "reason": {"type": "string", "required": True},
+            },
+            description="带 provenance/reason 的 universe 叶子扁平组合",
+        ))

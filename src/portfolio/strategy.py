@@ -113,7 +113,7 @@ def _validate_binding(
     # R3VA 复验强化：any_of/all_of 语义只适用于事件/条件槽（§5.2.8）——
     # universe/rank/sizing/portfolio_risk/execution 槽的 meta 引用在**载入期**
     # 直接拒绝（不等实例化的 loud ValueError）
-    if name in META_MODULES and slot not in ("signal", "position_risk"):
+    if name in META_MODULES and slot not in ("universe", "signal", "position_risk"):
         errors.append(
             f"{slot}: meta module {module_ref} is not supported for this slot "
             "(any_of/all_of apply to signal/position_risk; see §5.2.8)"
@@ -124,6 +124,8 @@ def _validate_binding(
     # 元模块嵌套有界（详设 §5.2.8）：any_of/all_of 的成员不得再是元模块
     if name in META_MODULES:
         members = (raw.get("params") or {}).get("members") or []
+        if not members:
+            errors.append(f"{slot}: meta module {name} requires non-empty members")
         for item in members:
             sub_ref = item.get("module") if isinstance(item, dict) else item
             sub_ref = str(sub_ref or "").strip()
@@ -136,7 +138,13 @@ def _validate_binding(
             # 时才炸）。与 _MetaBase 工厂内的校验同构，只是前移到 parse。
             sub_spec = registry.get(sub_ref, slot=slot)
             if sub_spec is None:
-                continue  # 未注册由工厂/注册表路径报错，此处不重复报
+                errors.append(f"{slot}: member module not registered: {sub_ref}")
+                continue
+            if sub_spec.slot != slot:
+                errors.append(
+                    f"{slot}: member {sub_ref} belongs to slot {sub_spec.slot}"
+                )
+                continue
             sub_params_raw = (item.get("params") if isinstance(item, dict) else None) or {}
             _norm, sub_errors = validate_params(sub_spec.params_schema, sub_params_raw)
             errors.extend(f"{slot}: member {sub_ref}: {e}" for e in sub_errors)

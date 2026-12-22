@@ -35,6 +35,7 @@ from portfolio.backtester import (
     evaluate_exits,
     instantiate_modules,
     prepare_gateway_modules,
+    resolve_universe_symbols_for_window,
     select_entries,
 )
 from portfolio.context import AccountView, DayContext, PanelView
@@ -499,12 +500,11 @@ def _live_universe_symbols(db, config, held_symbols: set[str] | None = None) -> 
     在面板里——否则止损评估静默失管，评审 B-P1-3）。元数据经 L1.5 门面。"""
     from gateway.metadata import MetadataService
 
-    binding = config.slots.get("universe")
-    if binding is not None and binding.module and binding.module.startswith("static_list@"):
-        symbols = [str(s).strip().upper() for s in (binding.params.get("symbols") or [])]
-    else:
-        asset_type = str((binding.params or {}).get("asset_type") or "all") if binding else "all"
-        symbols = MetadataService(db).enabled_symbols(asset_type=asset_type)
+    from portfolio.registry import REGISTRY
+
+    symbols = resolve_universe_symbols_for_window(
+        MetadataService(db), config, REGISTRY
+    )
     return sorted(set(symbols) | {str(s).upper() for s in (held_symbols or set())})
 
 

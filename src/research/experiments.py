@@ -448,6 +448,15 @@ def propose_experiment(
                 )
             except Exception as exc:
                 reasons.append(f"protocol cell validation failed: {exc}")
+        if not reasons:
+            from research.preflight import validate_experiment_universe
+
+            try:
+                validate_experiment_universe(
+                    spec or {}, protocol_cell=protocol_cell
+                )
+            except Exception as exc:
+                reasons.append(f"universe authorization failed: {exc}")
         if reasons:
             status = "rejected_intake"
             reject_reason = "; ".join(reasons)

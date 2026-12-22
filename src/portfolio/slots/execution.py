@@ -445,7 +445,7 @@ def register_meta_modules(registry=REGISTRY) -> None:
     # 其余槽：注册占位——保证 `registry.get(meta, slot=X)` 命中本槽 spec；
     # 五槽的 meta 引用在 strategy 载入期即被"not supported for this slot"
     # 拒绝（R3VA 复验强化），拒绝工厂仅作直调兜底
-    for _slot in ("universe", "rank", "sizing", "portfolio_risk", "execution"):
+    for _slot in ("rank", "sizing", "portfolio_risk", "execution"):
         for _name in ("any_of", "all_of"):
             registry.register(ModuleSpec(
                 slot=_slot, name=_name, version=1,

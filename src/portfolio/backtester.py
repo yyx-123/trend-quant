@@ -212,7 +212,7 @@ def run_backtest(
     load_start = (pd.Timestamp(start) - pd.Timedelta(days=LOOKBACK_PAD_DAYS)).date()
     as_of = datetime.combine(end, time(15, 0))
 
-    universe_symbols = _universe_symbols(gateway.metadata, config, registry)
+    universe_symbols = resolve_universe_symbols_for_window(gateway.metadata, config, registry)
     if not universe_symbols:
         # 全 none 的配置（如种子里的 blank-base@1）此前会一路走到
         # 面板层，以 `PanelRequestError("symbols must be non-empty")` 顶层报错
@@ -472,18 +472,36 @@ def prepare_gateway_modules(modules, bound_gateway, symbols, since) -> list[str]
     return prepared
 
 
-def _universe_symbols(metadata_svc, config: StrategyConfig, registry) -> list[str]:
-    """回测窗口内可能进池的标的全集：静态清单直接取；类目/流动性过滤取
-    当前 enabled 全池（时点动态池是数据线二期的事；幸存者偏差警告由
-    verdict 流水线承担，详设 §6.6.3）。元数据经 L1.5 门面（评审 A-P1-2）。
-    """
+def resolve_universe_symbols_for_window(metadata_svc, config: StrategyConfig, registry) -> list[str]:
+    """取所有 universe 叶子的可能符号并集，作为面板预载安全超集。"""
     binding = config.slots.get("universe")
     if binding is None or binding.module is None:
         return []
-    if binding.module.startswith("static_list@"):
-        return [str(s).strip().upper() for s in (binding.params.get("symbols") or [])]
-    asset_type = str((binding.params or {}).get("asset_type") or "all")
-    return metadata_svc.enabled_symbols(asset_type=asset_type)
+
+    def leaf_symbols(module_ref: str, params: dict) -> set[str]:
+        name = str(module_ref or "").split("@", 1)[0]
+        params = params or {}
+        if name in ("any_of", "all_of"):
+            out: set[str] = set()
+            for item in params.get("members") or []:
+                ref = item.get("module") if isinstance(item, dict) else item
+                sub_params = (item.get("params") if isinstance(item, dict) else None) or {}
+                out.update(leaf_symbols(str(ref or ""), sub_params))
+            return out
+        if name == "static_list":
+            return {
+                str(s).strip().upper() for s in (params.get("symbols") or [])
+                if str(s).strip()
+            }
+        asset_type = str(params.get("asset_type") or "all")
+        return set(metadata_svc.enabled_symbols(asset_type=asset_type))
+
+    return sorted(leaf_symbols(binding.module, binding.params))
+
+
+def _universe_symbols(metadata_svc, config: StrategyConfig, registry) -> list[str]:
+    """兼容旧调用；新代码统一使用具名的窗口超集解析入口。"""
+    return resolve_universe_symbols_for_window(metadata_svc, config, registry)
 
 
 def _ffill_inplace(matrix: np.ndarray) -> None:

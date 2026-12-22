@@ -435,6 +435,9 @@ def _validate_cell_for_experiment(
     actual_signature = _spec_signature(evaluation_module, spec)
     if planned_signature != actual_signature:
         raise PlanError("spec does not exactly match normalized planned_spec")
+    from research.preflight import validate_experiment_universe
+
+    validate_experiment_universe(spec, protocol_cell=cell)
     return cell
 
 
