@@ -280,7 +280,8 @@ class EngineStore:
         """成交 + 方向（联 engine_orders 取 side；fills 表自身不冗余方向）。"""
         with db.connect() as conn:
             rows = conn.execute(
-                """SELECT f.*, o.side AS side
+                """SELECT f.*, o.side AS side, o.source AS source,
+                          o.reason AS order_reason, o.module_ref AS order_module_ref
                    FROM engine_fills f
                    JOIN engine_orders o ON o.run_id = f.run_id AND o.order_id = f.order_id
                    WHERE f.run_id = ? ORDER BY f.id""",

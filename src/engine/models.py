@@ -37,6 +37,8 @@ class OrderIntent:
     intent_type: str = "quantity"  # quantity | target_value（target_weight 预留经 target_value 表达）
     value: float = 0.0
     source: str = "signal"
+    reason: str = "signal_entry"
+    module_ref: str = ""
 
 
 @dataclass(slots=True)

@@ -363,6 +363,43 @@ CREATE TABLE IF NOT EXISTS portfolio_strategy_versions (
 -- 实盘运行器每日清单（详设 §5.7）：一次运行一行，清单/对账结果存 payload。
 __LIVE_LISTS_DDL__
 
+CREATE TABLE IF NOT EXISTS portfolio_live_list_revisions (
+    revision_id TEXT PRIMARY KEY,
+    list_date TEXT NOT NULL,
+    strategy_version_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    revision_kind TEXT NOT NULL CHECK(revision_kind IN ('intraday_1430','eod')),
+    as_of TEXT NOT NULL,
+    engine_run_id TEXT,
+    supersedes_revision_id TEXT,
+    target_json TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_live_revisions_key
+    ON portfolio_live_list_revisions(user_id,list_date,strategy_version_id,created_at);
+CREATE TABLE IF NOT EXISTS portfolio_live_reconciliations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    revision_id TEXT NOT NULL REFERENCES portfolio_live_list_revisions(revision_id),
+    result_json TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+DROP TRIGGER IF EXISTS trg_live_revisions_no_update;
+CREATE TRIGGER trg_live_revisions_no_update
+BEFORE UPDATE ON portfolio_live_list_revisions
+BEGIN SELECT RAISE(ABORT, 'live list revisions are immutable'); END;
+DROP TRIGGER IF EXISTS trg_live_revisions_no_delete;
+CREATE TRIGGER trg_live_revisions_no_delete
+BEFORE DELETE ON portfolio_live_list_revisions
+BEGIN SELECT RAISE(ABORT, 'live list revisions are immutable'); END;
+DROP TRIGGER IF EXISTS trg_live_reconciliations_no_update;
+CREATE TRIGGER trg_live_reconciliations_no_update
+BEFORE UPDATE ON portfolio_live_reconciliations
+BEGIN SELECT RAISE(ABORT, 'live reconciliations are append-only'); END;
+DROP TRIGGER IF EXISTS trg_live_reconciliations_no_delete;
+CREATE TRIGGER trg_live_reconciliations_no_delete
+BEFORE DELETE ON portfolio_live_reconciliations
+BEGIN SELECT RAISE(ABORT, 'live reconciliations are append-only'); END;
+
 -- ===== L4 投研层（详设 §6.3/§6.6.7） =====
 CREATE TABLE IF NOT EXISTS research_sessions (
     session_id TEXT PRIMARY KEY,
@@ -1204,6 +1241,8 @@ class Database:
                     status TEXT NOT NULL DEFAULT 'open',
                     sell_date TEXT,
                     sell_price REAL,
+                    buy_revision_id TEXT,
+                    sell_revision_id TEXT,
                     created_at TEXT DEFAULT (datetime('now','localtime')),
                     updated_at TEXT DEFAULT (datetime('now','localtime'))
                 );
@@ -1352,6 +1391,9 @@ class Database:
             "stock_st_daily": {
                 "known_at": "TEXT", "source": "TEXT",
                 "data_version": "INTEGER NOT NULL DEFAULT 0",
+            },
+            "manual_trades": {
+                "buy_revision_id": "TEXT", "sell_revision_id": "TEXT",
             },
         }
         if self._owned_tables is not None:
@@ -2793,14 +2835,16 @@ class Database:
         buy_date: str,
         buy_price: float,
         shares: float,
+        live_revision_id: str | None = None,
     ) -> dict:
         with self._connect() as conn:
             cur = conn.execute(
                 """INSERT INTO manual_trades
-                   (user_id, symbol, buy_date, buy_price, shares, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?,
+                   (user_id, symbol, buy_date, buy_price, shares, buy_revision_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?,
                     datetime('now','localtime'), datetime('now','localtime'))""",
-                (int(user_id), str(symbol), str(buy_date), float(buy_price), float(shares)),
+                (int(user_id), str(symbol), str(buy_date), float(buy_price), float(shares),
+                 live_revision_id),
             )
             trade_id = int(cur.lastrowid or 0)
         trade = self.get_manual_trade(trade_id)
@@ -2824,16 +2868,18 @@ class Database:
         return [dict(row) for row in rows]
 
     def close_manual_trade(
-        self, trade_id: int, sell_date: str, sell_price: float
+        self, trade_id: int, sell_date: str, sell_price: float,
+        live_revision_id: str | None = None,
     ) -> dict | None:
         """open → closed；已清仓或不存在时返回 None（幂等防重）。"""
         with self._connect() as conn:
             cur = conn.execute(
                 """UPDATE manual_trades
                    SET status = 'closed', sell_date = ?, sell_price = ?,
+                       sell_revision_id = COALESCE(?, sell_revision_id),
                        updated_at = datetime('now','localtime')
                    WHERE id = ? AND status = 'open'""",
-                (str(sell_date), float(sell_price), int(trade_id)),
+                (str(sell_date), float(sell_price), live_revision_id, int(trade_id)),
             )
             if cur.rowcount == 0:
                 return None

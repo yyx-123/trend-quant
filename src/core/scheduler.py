@@ -23,6 +23,8 @@ INTRADAY_SNAPSHOT_CRONS: tuple[tuple[str, str], ...] = (
     ("13-14", "*/5"),
     ("15", "0"),
 )
+LIVE_LIST_CRON_HOUR = 14
+LIVE_LIST_CRON_MINUTE = 30
 
 
 @dataclass(slots=True)
@@ -111,11 +113,14 @@ class SchedulerManager:
                 )
 
         if live_list_job is not None:
-            # 实盘运行器（投研基建 L3）：交易日 14:05 产出目标持仓清单。
+            # 实盘运行器：交易日 14:30 产出不可变盘中 revision。
             # 任务内部以 is_trading_day 兜底跳过节假日。
             scheduler.add_job(
                 live_list_job,
-                trigger=CronTrigger(day_of_week="mon-fri", hour=14, minute=5),
+                trigger=CronTrigger(
+                    day_of_week="mon-fri", hour=LIVE_LIST_CRON_HOUR,
+                    minute=LIVE_LIST_CRON_MINUTE,
+                ),
                 id="live_daily_list",
                 replace_existing=True,
                 misfire_grace_time=1800,

@@ -24,7 +24,7 @@ _STRATEGY_TABLES = frozenset({"portfolio_strategies", "portfolio_strategy_versio
 
 SCHEMA_PRODUCTION = SCHEMA_CORE | _ENGINE_TABLES | _STRATEGY_TABLES | frozenset({
     "rule_strategies", "users", "manual_trades", "sessions",
-    "portfolio_live_lists",
+    "portfolio_live_lists", "portfolio_live_list_revisions", "portfolio_live_reconciliations",
 })
 
 SCHEMA_RESEARCH = _ENGINE_TABLES | _STRATEGY_TABLES | frozenset({

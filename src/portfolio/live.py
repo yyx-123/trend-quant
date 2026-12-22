@@ -284,7 +284,7 @@ def generate_daily_list(
             "refusing daily list for: " + ", ".join(stateful_gates)
         )
 
-    as_of = as_of or datetime.now().replace(hour=LIVE_AS_OF_HOUR, minute=0, second=0)
+    as_of = as_of or datetime.now().replace(hour=LIVE_AS_OF_HOUR, minute=30, second=0)
     day = as_of.date()
     gateway = Gateway(db, live_overlay=live_overlay)
 
@@ -501,17 +501,44 @@ def generate_daily_list(
     from engine.store import EngineStore as _EngineStore
 
     live_run_id = _new_run_id("L")
+    revision_id = _new_run_id("LR")
+    revision_kind = "intraday_1430" if as_of.hour < 15 else "eod"
+    with db.connect() as conn:
+        previous = conn.execute(
+            """SELECT revision_id FROM portfolio_live_list_revisions
+               WHERE list_date=? AND strategy_version_id=? AND user_id=? AND revision_kind=?
+               ORDER BY created_at DESC, revision_id DESC LIMIT 1""",
+            (day.isoformat(), strategy_version_id, int(user_id), revision_kind),
+        ).fetchone()
+    supersedes = previous["revision_id"] if previous else None
+    target.update({
+        "engine_run_id": live_run_id, "revision_id": revision_id,
+        "revision_kind": revision_kind, "supersedes_revision_id": supersedes,
+    })
     store = _EngineStore(db, live_run_id)
     store.begin_run(
         kind="live", strategy_ref=strategy_version_id,
         config_hash=config.config_hash(), resolved_config_yaml=config.canonical_yaml(),
-        run_params={"list_date": day.isoformat(), "as_of": as_of.isoformat()},
+        run_params={
+            "list_date": day.isoformat(), "as_of": as_of.isoformat(),
+            "revision_id": revision_id, "revision_kind": revision_kind,
+        },
         data_version=gateway.data_version("qfq"),
     )
     store.finish_run(status="finished")
-    target["engine_run_id"] = live_run_id
+    target_json = json.dumps(target, ensure_ascii=False, sort_keys=True)
 
     with db.connect() as conn:
+        conn.execute(
+            """INSERT INTO portfolio_live_list_revisions
+               (revision_id,list_date,strategy_version_id,user_id,revision_kind,as_of,
+                engine_run_id,supersedes_revision_id,target_json)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (
+                revision_id, day.isoformat(), strategy_version_id, int(user_id),
+                revision_kind, as_of.isoformat(sep=" "), live_run_id, supersedes, target_json,
+            ),
+        )
         conn.execute(
             """INSERT INTO portfolio_live_lists
                (list_date, strategy_version_id, user_id, as_of, engine_run_id, target_json)
@@ -521,7 +548,7 @@ def generate_daily_list(
                             engine_run_id = excluded.engine_run_id""",
             (day.isoformat(), strategy_version_id, int(user_id),
              as_of.isoformat(sep=" "),
-             live_run_id, json.dumps(target, ensure_ascii=False, sort_keys=True)),
+             live_run_id, target_json),
         )
     gateway.flush_audit()
     return target
@@ -569,18 +596,26 @@ def _live_universe_symbols(db, config, held_symbols: set[str] | None = None) -> 
     return sorted(set(symbols) | {str(s).upper() for s in (held_symbols or set())})
 
 
-def reconcile_daily_list(db, *, list_date: str, strategy_version_id: str, user_id: int) -> dict | None:
+def reconcile_daily_list(db, *, list_date: str, strategy_version_id: str, user_id: int,
+                         revision_id: str | None = None) -> dict | None:
     """对账（详设 §5.7 第 4 步）：清单 vs manual_trades 实际执行。
 
     应买未买 / 应卖未卖 / 成交价 vs 收盘基准价偏差 → 执行差统计
     （标定引擎 slippage_tail 的样本来源）。
     """
     with db.connect() as conn:
-        row = conn.execute(
-            """SELECT * FROM portfolio_live_lists
-               WHERE list_date = ? AND strategy_version_id = ? AND user_id = ?""",
-            (list_date, strategy_version_id, int(user_id)),
-        ).fetchone()
+        if revision_id:
+            row = conn.execute(
+                """SELECT * FROM portfolio_live_list_revisions
+                   WHERE revision_id=? AND list_date=? AND strategy_version_id=? AND user_id=?""",
+                (revision_id, list_date, strategy_version_id, int(user_id)),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """SELECT * FROM portfolio_live_lists
+                   WHERE list_date = ? AND strategy_version_id = ? AND user_id = ?""",
+                (list_date, strategy_version_id, int(user_id)),
+            ).fetchone()
     if row is None:
         return None
     target = json.loads(row["target_json"])
@@ -589,8 +624,30 @@ def reconcile_daily_list(db, *, list_date: str, strategy_version_id: str, user_i
     day_buys = [t for t in trades if str(t["buy_date"])[:10] == list_date]
     day_sells = [t for t in trades if t["status"] == "closed" and str(t.get("sell_date") or "")[:10] == list_date]
 
-    buy_by_symbol = {str(t["symbol"]).upper(): t for t in day_buys}
-    sell_by_symbol = {str(t["symbol"]).upper(): t for t in day_sells}
+    current_revision = revision_id or target.get("revision_id")
+    revision_mismatches = [
+        {
+            "trade_id": t["id"], "side": side,
+            "actual_revision_id": t.get(f"{side}_revision_id"),
+            "expected_revision_id": current_revision,
+        }
+        for side, rows in (("buy", day_buys), ("sell", day_sells))
+        for t in rows
+        if current_revision and t.get(f"{side}_revision_id")
+        and t.get(f"{side}_revision_id") != current_revision
+    ]
+    eligible_buys = [
+        t for t in day_buys
+        if not current_revision or not t.get("buy_revision_id")
+        or t["buy_revision_id"] == current_revision
+    ]
+    eligible_sells = [
+        t for t in day_sells
+        if not current_revision or not t.get("sell_revision_id")
+        or t["sell_revision_id"] == current_revision
+    ]
+    buy_by_symbol = {str(t["symbol"]).upper(): t for t in eligible_buys}
+    sell_by_symbol = {str(t["symbol"]).upper(): t for t in eligible_sells}
 
     missing_buys, missing_sells = [], []
     qty_mismatches: list[dict] = []
@@ -632,26 +689,96 @@ def reconcile_daily_list(db, *, list_date: str, strategy_version_id: str, user_i
                                 "actual_price": float(actual["sell_price"]),
                                 "diff_pct": round(diff, 5)})
 
+    if revision_mismatches:
+        price_diffs = []  # revision 不匹配的执行价不得进入滑点校准样本
+    comparison = compare_list_revisions(
+        db, list_date=list_date, strategy_version_id=strategy_version_id, user_id=user_id,
+    )
     result = {
         "list_date": list_date,
+        "revision_id": current_revision,
         "missing_buys": missing_buys,
         "missing_sells": missing_sells,
+        "not_executed": {
+            "buys": missing_buys, "sells": missing_sells,
+        },
         "qty_mismatches": qty_mismatches,
+        "quantity_differences": qty_mismatches,
         "price_diffs": price_diffs,
+        "signal_flips": comparison["signal_flips"],
+        "revision_mismatches": revision_mismatches,
+        "calibration_sample_excluded": bool(revision_mismatches),
         "mean_abs_diff_pct": (
             round(float(np.mean([abs(d["diff_pct"]) for d in price_diffs])), 5)
             if price_diffs else None
         ),
     }
     with db.connect() as conn:
-        conn.execute(
-            """UPDATE portfolio_live_lists
-               SET reconcile_json = ?, reconciled_at = datetime('now','localtime')
-               WHERE list_date = ? AND strategy_version_id = ? AND user_id = ?""",
-            (json.dumps(result, ensure_ascii=False, sort_keys=True),
-             list_date, strategy_version_id, int(user_id)),
-        )
+        result_json = json.dumps(result, ensure_ascii=False, sort_keys=True)
+        if current_revision:
+            conn.execute(
+                "INSERT INTO portfolio_live_reconciliations(revision_id,result_json) VALUES (?,?)",
+                (current_revision, result_json),
+            )
+        else:
+            conn.execute(
+                """UPDATE portfolio_live_lists
+                   SET reconcile_json = ?, reconciled_at = datetime('now','localtime')
+                   WHERE list_date = ? AND strategy_version_id = ? AND user_id = ?""",
+                (result_json, list_date, strategy_version_id, int(user_id)),
+            )
     return result
+
+
+def compare_list_revisions(db, *, list_date: str, strategy_version_id: str, user_id: int) -> dict:
+    """14:30/EOD 信号翻转与价格、数量差异分轴报告。"""
+    with db.connect() as conn:
+        rows = conn.execute(
+            """SELECT * FROM portfolio_live_list_revisions
+               WHERE list_date=? AND strategy_version_id=? AND user_id=?
+               ORDER BY created_at,revision_id""",
+            (list_date, strategy_version_id, int(user_id)),
+        ).fetchall()
+    latest = {}
+    for row in rows:
+        latest[row["revision_kind"]] = json.loads(row["target_json"])
+
+    def actions(target):
+        return {
+            (side, item["symbol"]): item
+            for side, key in (("buy", "buys"), ("sell", "sells"))
+            for item in (target.get(key) or [])
+        }
+
+    intraday = actions(latest.get("intraday_1430") or {})
+    eod = actions(latest.get("eod") or {})
+    signal_flips = [
+        {"side": side, "symbol": symbol,
+         "intraday": "present" if key in intraday else "absent",
+         "eod": "present" if key in eod else "absent"}
+        for key in sorted(set(intraday) | set(eod))
+        for side, symbol in [key]
+        if (key in intraday) != (key in eod)
+    ]
+    common = set(intraday) & set(eod)
+    price_diffs, qty_mismatches = [], []
+    for key in sorted(common):
+        a, b = intraday[key], eod[key]
+        if a.get("ref_price") != b.get("ref_price"):
+            price_diffs.append({
+                "side": key[0], "symbol": key[1],
+                "intraday_ref_price": a.get("ref_price"), "eod_ref_price": b.get("ref_price"),
+            })
+        if a.get("qty") != b.get("qty"):
+            qty_mismatches.append({
+                "side": key[0], "symbol": key[1],
+                "intraday_qty": a.get("qty"), "eod_qty": b.get("qty"),
+            })
+    return {
+        "signal_flips": signal_flips, "price_diffs": price_diffs,
+        "qty_mismatches": qty_mismatches,
+        "revision_ids": {kind: target.get("revision_id") for kind, target in latest.items()},
+    }
 
 
 

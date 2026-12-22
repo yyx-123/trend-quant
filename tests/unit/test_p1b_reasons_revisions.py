@@ -80,7 +80,10 @@ def test_all_orders_fills_and_round_trips_trace_reason_module_order(test_db, reg
     assert rounds[0]["entry_reason"] != "legacy_reason_unavailable"
     assert rounds[0]["exit_reason"] == "time_stop"
 
-    legacy = [dict(fills[0], reason="", module_ref=""), dict(fills[1], reason="", module_ref="")]
+    legacy = [
+        dict(fill, reason="", module_ref="", order_reason="", order_module_ref="")
+        for fill in fills[:2]
+    ]
     legacy_round = pair_round_trips(legacy)[0]
     assert legacy_round["entry_reason"] == "legacy_reason_unavailable"
     assert legacy_round["exit_reason"] == "legacy_reason_unavailable"
@@ -123,7 +126,7 @@ def test_intraday_eod_revisions_immutable_and_signal_flip_separate(test_db, regi
     assert eod["revision_id"] != intraday["revision_id"]
     with test_db.connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM portfolio_live_list_revisions WHERE strategy_version_id=? ORDER BY created_at,id",
+            "SELECT * FROM portfolio_live_list_revisions WHERE strategy_version_id=? ORDER BY created_at,revision_id",
             (version["id"],),
         ).fetchall()
         assert len(rows) == 2

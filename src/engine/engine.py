@@ -82,7 +82,7 @@ class Engine:
             order_id=order_id, decision_date=intent.decision_date, fill_day=day,
             symbol=intent.symbol, side="buy", intent_type=intent.intent_type,
             intent_value=intent.value, source=intent.source, result=result,
-            reason="", module_ref="",
+            reason=intent.reason, module_ref=intent.module_ref,
         )
         if result.status == "filled" and result.fill is not None:
             stop_state, module_ref = (None, "")
@@ -160,8 +160,8 @@ class Engine:
                 intent_type="quantity",
                 intent_value=position.sellable_quantity, source=intent.source,
                 result=result,
-                reason=intent.reason if intent.source == "portfolio" else "",
-                module_ref=intent.module_ref if intent.source == "portfolio" else "",
+                reason=intent.reason,
+                module_ref=intent.module_ref,
             )
         if result.status == "filled" and result.fill is not None:
             acct.apply_sell_fill(self.account, result.fill)

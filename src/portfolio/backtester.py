@@ -648,6 +648,8 @@ def evaluate_exits(ctx, *, modules, panel, t_idx):
         for symbol, position in list(ctx.account.positions.items()):
             intent = prisk.evaluate(ctx, position)
             if intent is not None:
+                if not intent.module_ref:
+                    intent.module_ref = _module_ref(prisk)
                 stop_intents.append(intent)
 
     if universe_mod is None or signal_mod is None:
@@ -666,8 +668,11 @@ def evaluate_exits(ctx, *, modules, panel, t_idx):
     events = signal_mod.scan(ctx, members + extra_held) if signal_mod else []
 
     signal_exits = [
-        ExitOrderIntent(symbol=e.symbol, decision_date=ctx.date, fill_mode="tail",
-                        source="signal", reason="signal_exit")
+        ExitOrderIntent(
+            symbol=e.symbol, decision_date=ctx.date, fill_mode="tail",
+            source="signal", reason=str(e.meta.get("reason") or "signal_exit"),
+            module_ref=_module_ref(signal_mod),
+        )
         for e in events if e.kind == "exit" and e.symbol in held
     ]
     portfolio_exits: list[ExitOrderIntent] = []
@@ -718,6 +723,9 @@ def evaluate_exits(ctx, *, modules, panel, t_idx):
     if exec_mod is not None:
         candidates = [e for e in events if e.kind == "entry" and e.symbol not in ctx.account.positions]
         rotation = list(exec_mod.rotation_policy(ctx, candidates, list(ctx.account.positions)) or [])
+        for intent in rotation:
+            if not intent.module_ref:
+                intent.module_ref = _module_ref(exec_mod)
     return stop_intents, signal_exits, portfolio_exits, rotation, events
 
 
@@ -766,6 +774,10 @@ def select_entries(ctx, *, modules, events, exited_symbols, portfolio_halt_new=F
         est_stops[candidate.symbol] = stop_est
         intent = sizing_mod.size(ctx, candidate, stop_est)
         if intent is not None:
+            intent.reason = str(candidate.meta.get("reason") or "signal_entry")
+            intent.module_ref = str(
+                candidate.meta.get("module_ref") or _module_ref(modules.get("signal"))
+            )
             intents.append(intent)
     ctx.params["_est_stops"] = est_stops
     pending_exits = list(exited_symbols)

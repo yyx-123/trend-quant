@@ -258,14 +258,16 @@ def pair_round_trips(fills: list[dict]) -> list[dict]:
                 # R24B-F5：回合级费用合计（买卖两端），供载荷内自洽核对
                 "fee_total": _fill_fee(entry) + _fill_fee(f),
             }
-            if f.get("reason") or f.get("module_ref"):
-                item.update({
-                    "entry_order_id": entry.get("order_id"),
-                    "exit_order_id": f.get("order_id"),
-                    "exit_source": f.get("source") or "portfolio",
-                    "exit_reason": f.get("reason"),
-                    "exit_module_ref": f.get("module_ref"),
-                })
+            item.update({
+                "entry_order_id": entry.get("order_id"),
+                "exit_order_id": f.get("order_id"),
+                "entry_source": entry.get("source") or "signal",
+                "exit_source": f.get("source") or "",
+                "entry_reason": _fill_reason(entry),
+                "exit_reason": _fill_reason(f),
+                "entry_module_ref": _fill_module_ref(entry),
+                "exit_module_ref": _fill_module_ref(f),
+            })
             rounds.append(item)
     return rounds
 
@@ -443,6 +445,14 @@ def _fill_fee(f: dict) -> float:
     return float(f.get("commission", 0.0) or 0.0) + float(f.get("stamp_tax", 0.0) or 0.0)
 
 
+def _fill_reason(fill: dict) -> str:
+    return str(fill.get("reason") or fill.get("order_reason") or "legacy_reason_unavailable")
+
+
+def _fill_module_ref(fill: dict) -> str:
+    return str(fill.get("module_ref") or fill.get("order_module_ref") or "legacy_reason_unavailable")
+
+
 def _round_trips_with_net(
     round_trips: list[dict] | None, fills: list[dict]
 ) -> list[dict]:
@@ -474,6 +484,12 @@ def _round_trips_with_net(
             item.setdefault("pnl_gross", item.get("pnl"))
             item["pnl_net"] = net.get("pnl_net")
             item["fee_total"] = net.get("fee_total")
+            for key in (
+                "entry_order_id", "exit_order_id", "entry_source", "exit_source",
+                "entry_reason", "exit_reason", "entry_module_ref", "exit_module_ref",
+            ):
+                if net.get(key) is not None:
+                    item[key] = net[key]
             if item.get("pnl") is not None and item["pnl_net"] is not None:
                 item["pnl"] = item["pnl_net"]      # 净额口径（与 summary 一致）
         else:
